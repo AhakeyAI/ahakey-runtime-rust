@@ -81,6 +81,7 @@ impl Runtime {
                     self.publish_hardware(id, &status).await;
                     let mut state = self.state.lock().await;
                     let entry = state.devices.get_mut(id).unwrap();
+                    entry.readback_supported = true;
                     entry.document.configuration = readback.complete_configuration();
                     entry.document.readback = Some(readback);
                     entry.document.base_token = Uuid::new_v4().to_string();

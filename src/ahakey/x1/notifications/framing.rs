@@ -86,6 +86,14 @@ fn boundary(bytes: &[u8]) -> Boundary {
         return Boundary::Length(6);
     }
     match bytes[2] {
+        0x9e => match bytes.get(5) {
+            None => Boundary::Pending,
+            Some(0x00) => Boundary::Length(14),
+            Some(0x20) => Boundary::Length(18),
+            Some(0x21) => Boundary::Length(16),
+            Some(0x22) => Boundary::Length(17),
+            _ => Boundary::Delimiter,
+        },
         0x87 => {
             let Some(&action_len) = bytes.get(7) else {
                 return Boundary::Pending;

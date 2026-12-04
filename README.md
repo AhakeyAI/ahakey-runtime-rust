@@ -73,6 +73,8 @@ cargo run --locked
 
 Runtime 以远端 [Fireware-harness `076382b`](https://github.com/AhakeyAI/AhaKey-X1-hardware-source/tree/076382b2214289ac7bc1735d669d7de78730c4da) 为固件基准。通过 `0x9F` catalog 识别设备，使用 `0x87` 读取按键动作与描述、`0x88` 读取亮度和灯效。首次连接、重连和进程重启后自动读取，单轮采集完成后通过 `configuration.get.readback` 提供。
 
+catalog 作为设备诊断信息记录，不按固件版本白名单限制功能。配置读回与 OLED 资源分别通过结构化查询回复确认支持；已用 hw2 / 1.0.1 真机验证完整配置读回和资源元数据查询。
+
 所有可写字段均可读取且能表示时，Runtime 自动建立完整 `configuration` 基线；超长按键或不可表示的数据保留未知。读回不完整时仍可独立改键；需要显式建立完整基线时，提供**四个模式及全局亮度的完整配置**并指定设备：
 
 ```sh

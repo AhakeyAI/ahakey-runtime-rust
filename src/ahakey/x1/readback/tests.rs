@@ -32,6 +32,12 @@ fn unhex(value: &str) -> Vec<u8> {
 fn fixture() -> Value {
     serde_json::from_str(include_str!("../../../../tests/fixtures/x1-readback.json")).unwrap()
 }
+fn hw2_fixture() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/x1-hw2-readback.json"
+    ))
+    .unwrap()
+}
 fn case(name: &str) -> Vec<u8> {
     unhex(fixture()["cases"][name]["response"].as_str().unwrap())
 }
@@ -53,9 +59,12 @@ struct Device {
 }
 impl Device {
     fn new() -> Self {
+        Self::from_capture(&fixture())
+    }
+    fn from_capture(capture: &Value) -> Self {
         Self {
             responses: Arc::new(Mutex::new(
-                fixture()["responses"]
+                capture["responses"]
                     .as_object()
                     .unwrap()
                     .iter()
@@ -222,15 +231,72 @@ async fn production_c_capture_restores_descriptions_and_a_complete_configuration
 }
 
 #[tokio::test]
-async fn unsupported_identities_and_generic_acks_do_not_enable_readback() {
-    for identity in [frame(0x9f, &[0]), frame(0x9f, b"\0unknown")] {
+async fn catalog_versions_do_not_gate_structured_readback() {
+    for identity in [
+        frame(0x9f, b"\0x1-c582-hw2-p1-1.0.1-r001"),
+        frame(0x9f, b"\0future-x1-firmware"),
+        frame(0x9f, &[0]),
+    ] {
         let mut device = Device::new();
         device.response(frame(0x9f, &[]), identity);
-        assert!(read(&mut device).await.unwrap().is_none());
+        assert!(
+            read(&mut device)
+                .await
+                .unwrap()
+                .unwrap()
+                .complete_configuration()
+                .is_some()
+        );
+        assert_eq!(device.queries, 54);
+    }
+}
+
+#[tokio::test]
+async fn hw2_capture_restores_all_fields_with_fragmented_replies() {
+    let mut device = Device::from_capture(&hw2_fixture());
+    device.fragment_size = Some(20);
+    let observed = read(&mut device).await.unwrap().unwrap();
+    assert_eq!(device.queries, 54);
+    assert_eq!(observed.device.brightness_percent, 35);
+    assert_eq!(observed.modes.len(), 4);
+    for mode in &observed.modes {
+        assert_eq!(mode.keys.len(), 4);
+        assert_eq!(mode.lights.len(), 9);
+    }
+    assert_eq!(
+        observed.modes[0].keys[0].description.as_deref(),
+        Some("Voice")
+    );
+    assert!(matches!(
+        observed.modes[0].keys[2].action,
+        Some(Action::Macro { .. })
+    ));
+    assert!(observed.complete_configuration().is_some());
+}
+
+#[tokio::test]
+async fn malformed_catalog_frames_fail_before_field_queries() {
+    for response in [
+        frame(0x9f, &[]),
+        frame(0x9f, &[1]),
+        frame(0x88, &[0]),
+        vec![0xaa, 0xbb, 0x9f, 0, 0],
+    ] {
+        let mut device = Device::new();
+        device.response(frame(0x9f, &[]), response);
+        assert_eq!(
+            read(&mut device).await.unwrap_err().0,
+            "DEVICE_INVALID_RESPONSE"
+        );
         assert_eq!(device.queries, 1);
     }
+}
+
+#[tokio::test]
+async fn generic_field_acks_do_not_enable_readback() {
     for command in [frame(0x88, &[0]), frame(0x87, &[0, 0])] {
         let mut device = Device::new();
+        device.response(frame(0x9f, &[]), frame(0x9f, b"\0future-x1-firmware"));
         device.response(command.clone(), frame(command[2], &[0]));
         assert_eq!(
             read(&mut device).await.unwrap_err().0,
@@ -334,12 +400,16 @@ async fn ready(runtime: &Runtime, wanted: &str) {
 
 #[tokio::test]
 async fn worker_and_authenticated_websocket_read_real_protocol_and_reconnect_without_writes() {
-    for scenario in ["complete", "tooLarge", "timeout"] {
+    for scenario in ["complete", "hw2", "tooLarge", "timeout"] {
         let directory = tempfile::tempdir().unwrap();
         let runtime = Runtime::open(directory.path().join("state.json"))
             .await
             .unwrap();
-        let mut device = Device::new();
+        let mut device = if scenario == "hw2" {
+            Device::from_capture(&hw2_fixture())
+        } else {
+            Device::new()
+        };
         device.fragment_size = Some(20);
         if scenario == "tooLarge" {
             device.response(frame(0x87, &[0, 0]), case("tooLarge"));

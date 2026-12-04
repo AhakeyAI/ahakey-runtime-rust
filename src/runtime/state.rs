@@ -34,6 +34,7 @@ pub(super) struct Entry {
     pub(super) busy: bool,
     pub(super) desired_connected: bool,
     pub(super) lighting_supported: bool,
+    pub(super) readback_supported: bool,
     pub(super) upload_pause: Option<(String, watch::Sender<bool>)>,
 }
 pub(super) struct State {

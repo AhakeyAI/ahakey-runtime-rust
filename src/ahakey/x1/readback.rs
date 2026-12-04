@@ -1,4 +1,4 @@
-//! Configuration readback for Fireware-harness 076382b (production sources 70ca334).
+//! Typed configuration readback, verified with production captures and physical hw2.
 use super::{
     commands::{frame, valid_frame},
     transport::CommandTransport,
@@ -130,13 +130,7 @@ pub(super) async fn read_bounded(
 }
 
 pub(super) async fn read(io: &mut impl CommandTransport) -> Result<Option<ConfigurationReadback>> {
-    let identity = io.query(&frame(0x9f, &[])).await?;
-    if !valid_frame(&identity) || identity[2] != 0x9f || identity.get(3) != Some(&0) {
-        return Err(invalid());
-    }
-    if identity != frame(0x9f, &[&[0][..], super::oled::CATALOG].concat()) {
-        return Ok(None);
-    }
+    super::catalog::observe(io).await?;
     // The device worker serializes reads and writes. Collect each field once;
     // firmware has no revision token, so this is not an atomic device snapshot.
     Ok(Some(collect(io).await?))

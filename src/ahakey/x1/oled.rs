@@ -7,17 +7,13 @@ use crate::{
 };
 use tokio::sync::{mpsc, watch};
 
-pub(super) const CATALOG: &[u8] = b"x1-c582-hw1-p1-1.0.0-r001";
 pub const PROFILE: &str = "x1-cp2-resource-v1";
 
 pub use crate::oled::{Entry, State};
 
 pub(super) async fn identify(io: &mut impl CommandTransport) -> Result<()> {
-    let response = io.query(&frame(0x9f, &[])).await?;
-    if response != frame(0x9f, &[&[0][..], CATALOG].concat()) {
-        return Err(Error("UNSUPPORTED_CAPABILITY"));
-    }
-    // Catalog is shared by older builds. Actual typed read replies are required;
+    super::catalog::observe(io).await?;
+    // Firmware labels do not describe capabilities. Require typed metadata;
     // a generic success ACK is never accepted as resource capability evidence.
     metadata(io, Target::ModeDefault { mode: 0 }).await?;
     Ok(())
@@ -170,6 +166,8 @@ mod tests {
     use crate::oled::{FRAME_BYTES, Resource};
     use std::collections::VecDeque;
 
+    const CATALOG: &[u8] = b"x1-c582-hw1-p1-1.0.0-r001";
+
     struct Script(VecDeque<(Vec<u8>, Vec<u8>)>);
     #[async_trait::async_trait]
     impl CommandTransport for Script {
@@ -208,6 +206,34 @@ mod tests {
         let mut steps = vec![(frame(0x9f, &[]), frame(0x9f, &[&[0][..], CATALOG].concat()))];
         steps.extend(metadata_script(0, false, 0));
         steps
+    }
+    #[tokio::test]
+    async fn catalog_versions_do_not_gate_captured_resource_metadata() {
+        let capture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/x1-hw2-readback.json"))
+                .unwrap();
+        for identity in [
+            hex(capture["responses"]["aabb9fccdd"].as_str().unwrap()),
+            frame(0x9f, b"\0future-x1-firmware"),
+            frame(0x9f, &[0]),
+        ] {
+            let mut steps = vec![(frame(0x9f, &[]), identity)];
+            // Initial capability probe, followed by all 19 resource slots.
+            for entry in std::iter::once(0).chain(0..19) {
+                for selector in [2, 3] {
+                    let command = frame(0x88, &[selector, entry]);
+                    let encoded: String = command.iter().map(|b| format!("{b:02x}")).collect();
+                    let response = hex(capture["responses"][&encoded].as_str().unwrap());
+                    steps.push((command, response));
+                }
+            }
+            let mut io = Script(steps.into());
+            let observed = state(&mut io).await.unwrap();
+            assert_eq!(observed.entries.len(), 19);
+            assert_eq!((observed.width, observed.height), (160, 80));
+            assert_eq!(observed.entries.iter().filter(|e| e.valid).count(), 2);
+            assert!(io.0.is_empty());
+        }
     }
     #[tokio::test]
     async fn remote_cp2_capture_upload_and_resume_after_uncertain_commit() {
@@ -281,15 +307,22 @@ mod tests {
         assert!(io.0.is_empty());
     }
     #[tokio::test]
-    async fn shared_catalog_with_generic_ack_does_not_enable_resource_writes() {
-        let mut steps = probe();
-        steps.truncate(2);
-        steps[1].1 = frame(0x88, &[0]);
-        let mut io = Script(steps.into());
-        assert_eq!(
-            identify(&mut io).await.unwrap_err().0,
-            "UNSUPPORTED_CAPABILITY"
-        );
-        assert!(io.0.is_empty());
+    async fn generic_metadata_ack_does_not_enable_resource_writes_for_any_catalog() {
+        for identity in [
+            frame(0x9f, &[&[0][..], CATALOG].concat()),
+            frame(0x9f, b"\0future-x1-firmware"),
+            frame(0x9f, &[0]),
+        ] {
+            let mut steps = probe();
+            steps.truncate(2);
+            steps[0].1 = identity;
+            steps[1].1 = frame(0x88, &[0]);
+            let mut io = Script(steps.into());
+            assert_eq!(
+                identify(&mut io).await.unwrap_err().0,
+                "UNSUPPORTED_CAPABILITY"
+            );
+            assert!(io.0.is_empty());
+        }
     }
 }

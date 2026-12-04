@@ -104,6 +104,7 @@ impl Runtime {
                 busy: false,
                 desired_connected: true,
                 lighting_supported: false,
+                readback_supported: false,
                 upload_pause: None,
             },
         );

@@ -27,10 +27,14 @@ Runtime 在第一条设备写入前持久化原始观察值、已确认字段和
 
 `configurationProgress` 包含 fieldsTotal、fieldsAcknowledged、fieldsVerified、phase 和 saveAcknowledged。phase 为 writing / verifying / saving / paused / complete / failed。字段确认数和验证数分别表示 ACK/读回证据；saveAcknowledged 只表示保存命令的 ACK，不表示断电保留已验证。
 
-受理时已有设备 readback 的任务，写完后必须再次读回验证全部目标字段，再发送保存命令。没有读回能力的旧固件仍可完成首次明确写入，但 fieldsVerified 为 0；暂停后的续写必须有读回证据。MockX1 没有硬件读回，所以首次写入只有 ACK 证据，续写将暂停为不可核验，不伪造读取值。
+已经确认设备具有读回能力时，写完后验证全部目标字段，再发送保存命令，并在保存 ACK 后再次读回。只有保存后的目标值仍一致，任务才完成；不一致返回 `paused / CONFIGURATION_VERIFY_FAILED`，不能凭保存前的值或保存 ACK 报告成功。失败或基线失效不会清除已确认的读回能力，下一次写入仍须核验。
+
+成功任务保留保存后的新 readback，连续写入复用该观察基线。没有读回能力的旧固件仍可完成首次明确写入，但 fieldsVerified 为 0；暂停后的续写必须有读回证据。MockX1 没有硬件读回，所以首次写入只有 ACK 证据，续写将暂停为不可核验，不伪造读取值。
+
+支持 `0x9E` K1 路由的固件将 Voice/K1 独立持久化；适配器把 K1 动作字段编码为 begin/chunk/commit 事务，同一字段内不能暂停。其他键位、描述和灯效仍使用原命令。K1 能力来自带 nonce 的结构化查询，不按 catalog 版本推断。
 
 完整读回最多受适配器 45 秒和事务 50 秒超时约束。期间设备 worker 独占，暂停在本次读取结束后处理。该事务没有通用取消或自动回滚。设备真实保存持久性、暂停后的键盘输入恢复，以及蓝牙中断的实际表现仍须真机验收。
 
 ## 验证
 
-`tests/configuration_transaction.rs` 覆盖字段边界暂停、原任务重启恢复、在途日志恢复、丢失字段/保存 ACK、外部冲突、完整模式的字段核验和 WebSocket pause/resume。`src/ahakey/x1/commands.rs::transaction_plan` 定义型号专属分组；Runtime 不解析硬件帧。
+`tests/configuration_transaction.rs` 覆盖字段边界暂停、原任务重启恢复、在途日志恢复、丢失字段/保存 ACK、保存时回退旧值、连续写入保持读回核验、外部冲突、完整模式的字段核验和 WebSocket pause/resume。`src/ahakey/x1/commands.rs::transaction_plan` 定义型号专属分组，`src/ahakey/x1/k1.rs` 负责 K1 独立存储事务；Runtime 不解析硬件帧。

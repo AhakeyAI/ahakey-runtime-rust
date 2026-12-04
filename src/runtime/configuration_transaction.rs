@@ -57,7 +57,7 @@ impl Runtime {
                         .and_then(|r| g.field.observe(r))
                 })
                 .collect();
-            let readback_required = entry.document.readback.is_some();
+            let readback_required = entry.readback_supported;
             let record = state.journal.operations.get_mut(operation_id).unwrap();
             if !resumed {
                 record.configuration_transaction = Some(Checkpoint {
@@ -311,6 +311,48 @@ impl Runtime {
                     .save_acknowledged = true;
             }
             self.checkpoint(operation_id).await?;
+        }
+        if required {
+            {
+                let mut state = self.state.lock().await;
+                let progress = state
+                    .journal
+                    .operations
+                    .get_mut(operation_id)
+                    .unwrap()
+                    .operation
+                    .configuration_progress
+                    .as_mut()
+                    .unwrap();
+                progress.phase = "verifying".into();
+                progress.fields_verified = 0;
+            }
+            self.checkpoint(operation_id).await?;
+            // A save ACK can still accompany firmware normalization or a reverted field.
+            // Only the observation after save may become the next write's baseline.
+            let read = tokio::time::timeout(Duration::from_secs(50), hardware.read_configuration())
+                .await
+                .unwrap_or(Err(Error("DEVICE_TIMEOUT")))?
+                .ok_or(Error("CONFIGURATION_UNVERIFIABLE"))?;
+            for group in &plan.groups {
+                if group.field.observe(&read).as_ref() != Some(&group.desired) {
+                    return Err(Error("CONFIGURATION_VERIFY_FAILED"));
+                }
+            }
+            let mut state = self.state.lock().await;
+            state
+                .journal
+                .operations
+                .get_mut(operation_id)
+                .unwrap()
+                .operation
+                .configuration_progress
+                .as_mut()
+                .unwrap()
+                .fields_verified = plan.groups.len();
+            let entry = state.devices.get_mut(request.device_id()).unwrap();
+            entry.document.configuration = read.complete_configuration();
+            entry.document.readback = Some(read);
         }
         Ok(())
     }

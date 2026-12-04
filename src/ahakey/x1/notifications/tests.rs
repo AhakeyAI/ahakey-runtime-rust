@@ -1,7 +1,9 @@
 use super::*;
-use crate::ahakey::x1::{commands::frame, oled::CATALOG};
+use crate::ahakey::x1::commands::frame;
 use futures_util::stream;
 use std::time::Duration;
+
+const CATALOG: &[u8] = b"x1-c582-hw1-p1-1.0.0-r001";
 
 fn session(frames: Vec<Vec<u8>>) -> Notifications {
     Notifications::new(

@@ -172,6 +172,15 @@ impl Runtime {
             }
             state.invalidate(id);
         } else {
+            let verified_readback = state.journal.operations[operation_id]
+                .operation
+                .configuration_progress
+                .as_ref()
+                .is_some_and(|progress| {
+                    progress.save_acknowledged
+                        && progress.fields_total > 0
+                        && progress.fields_verified == progress.fields_total
+                });
             let entry = state.devices.get_mut(id).unwrap();
             match request {
                 Mutation::Configuration(request) => {
@@ -205,7 +214,9 @@ impl Runtime {
                 }
                 Mutation::Oled(_) => unreachable!(),
             }
-            entry.document.readback = None;
+            if !verified_readback {
+                entry.document.readback = None;
+            }
             entry.document.read = None;
             entry.document.base_token = Uuid::new_v4().to_string();
             if let Some(config) = entry.document.configuration.clone() {

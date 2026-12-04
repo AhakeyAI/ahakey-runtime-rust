@@ -45,7 +45,13 @@ impl Hardware for ModelX1 {
         &self,
         request: &crate::operation::Mutation,
     ) -> Result<Option<crate::configuration::transaction::Plan>> {
-        crate::ahakey::x1::commands::transaction_plan(request).map(Some)
+        let plan = super::commands::transaction_plan(request)?;
+        let plan = if self.k1_routes == Some(true) {
+            super::k1::route_plan(plan)?
+        } else {
+            plan
+        };
+        Ok(Some(plan))
     }
     async fn connect(&mut self) -> Result<HardwareState> {
         crate::debug::event(
@@ -77,6 +83,7 @@ impl Hardware for ModelX1 {
         );
         self.command_char = None;
         self.notifications = None;
+        self.k1_pending = None;
         tokio::time::timeout(Duration::from_secs(3), self.peripheral.disconnect())
             .await
             .map_err(|_| Error("DEVICE_TIMEOUT"))?
@@ -101,7 +108,17 @@ impl Hardware for ModelX1 {
         if std::mem::take(&mut self.skip_readback_once) {
             return Ok(None);
         }
-        let result = super::readback::read_bounded(self, Duration::from_secs(45)).await;
+        let result: Result<Option<crate::configuration::ConfigurationReadback>> = async {
+            let readback = super::readback::read_bounded(self, Duration::from_secs(45)).await?;
+            if readback.is_some() && self.k1_routes.is_none() {
+                // A nonresponsive legacy probe disconnects the session. Remember its absence
+                // before probing so reconnect can still restore ordinary configuration reads.
+                self.k1_routes = Some(false);
+                self.k1_routes = Some(super::k1::supported(self, super::k1::nonce()).await?);
+            }
+            Ok(readback)
+        }
+        .await;
         match &result {
             Err(error)
                 if matches!(
@@ -116,7 +133,13 @@ impl Hardware for ModelX1 {
         result
     }
     async fn write_confirmed(&mut self, command: &[u8]) -> Result<()> {
-        self.exchange(command).await?;
+        let reply = self.exchange(command).await?;
+        if command[2] == 0x9e
+            && let Err(error) = super::k1::confirm(command, &reply, &mut self.k1_pending)
+        {
+            let _ = self.disconnect().await;
+            return Err(error);
+        }
         if command[2] == 0x85 && self.refresh().await?.brightness != Some(command[3]) {
             return Err(Error("UNSUPPORTED_CAPABILITY"));
         }

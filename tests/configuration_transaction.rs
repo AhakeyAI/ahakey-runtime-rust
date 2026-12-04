@@ -28,6 +28,7 @@ struct Device {
     fail_at: Arc<AtomicUsize>,
     gate: Arc<Semaphore>,
     reads: Arc<AtomicUsize>,
+    revert_voice_on_save: bool,
 }
 impl Device {
     fn new() -> Self {
@@ -38,6 +39,7 @@ impl Device {
             fail_at: Arc::new(AtomicUsize::new(0)),
             gate: Arc::new(Semaphore::new(0)),
             reads: Arc::new(AtomicUsize::new(0)),
+            revert_voice_on_save: false,
         }
     }
     fn device(&self) -> AhaKey {
@@ -140,6 +142,9 @@ impl Hardware for Device {
                             .into();
                     }
                 }
+                0x04 if self.revert_voice_on_save => {
+                    config.modes[0].keys[0].action = Action::Disabled {};
+                }
                 0x04 => {}
                 _ => unreachable!(),
             }
@@ -217,6 +222,103 @@ async fn patch(runtime: &Runtime, id: &str) {
         })
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn successive_keymaps_keep_a_fresh_verified_readback_baseline() {
+    let directory = tempfile::tempdir().unwrap();
+    let device = Device::new();
+    device.block_at.store(0, Ordering::SeqCst);
+    let runtime = open(directory.path().join("state.json"), &device).await;
+    for mode in 0..2 {
+        let before = runtime.configuration("transaction-x1").await.unwrap();
+        assert!(before.readback.is_some());
+        let id = format!("verified-keymap-{mode}");
+        let action = Action::Shortcut {
+            modifiers: vec![],
+            key_code: 109,
+        };
+        runtime
+            .apply_keymap(KeymapApply {
+                operation_id: id.clone(),
+                device_id: "transaction-x1".into(),
+                base_token: before.base_token,
+                mode,
+                keys: vec![KeyBinding {
+                    index: 0,
+                    action: action.clone(),
+                }],
+            })
+            .await
+            .unwrap();
+        let operation = stopped(&runtime, &id).await;
+        assert_eq!(operation.status, "completed");
+        let progress = operation.configuration_progress.unwrap();
+        assert!(progress.save_acknowledged);
+        assert_eq!(progress.fields_verified, 1);
+        let fresh = runtime.configuration("transaction-x1").await.unwrap();
+        assert_eq!(
+            fresh.readback.unwrap().modes[mode as usize].keys[0].action,
+            Some(action)
+        );
+    }
+    assert_eq!(
+        device.reads.load(Ordering::SeqCst),
+        5,
+        "connect plus pre-save and post-save reads for both writes"
+    );
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn save_ack_cannot_complete_a_keymap_that_reverts_during_save() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut device = Device::new();
+    device.block_at.store(0, Ordering::SeqCst);
+    device.revert_voice_on_save = true;
+    let runtime = open(directory.path().join("state.json"), &device).await;
+    // Invalidating the failed baseline must not downgrade the next write to ACK-only.
+    for attempt in 0..2 {
+        let base_token = runtime
+            .configuration("transaction-x1")
+            .await
+            .unwrap()
+            .base_token;
+        runtime
+            .apply_keymap(KeymapApply {
+                operation_id: format!("save-reverted-voice-{attempt}"),
+                device_id: "transaction-x1".into(),
+                base_token,
+                mode: 0,
+                keys: vec![KeyBinding {
+                    index: 0,
+                    action: Action::Shortcut {
+                        modifiers: vec![],
+                        key_code: 109,
+                    },
+                }],
+            })
+            .await
+            .unwrap();
+        let operation = stopped(&runtime, &format!("save-reverted-voice-{attempt}")).await;
+        assert_eq!(operation.status, "paused");
+        assert_eq!(
+            operation.error_code.as_deref(),
+            Some("CONFIGURATION_VERIFY_FAILED")
+        );
+        let progress = operation.configuration_progress.unwrap();
+        assert!(progress.save_acknowledged);
+        assert_eq!(progress.fields_verified, 0);
+        assert!(
+            runtime
+                .configuration("transaction-x1")
+                .await
+                .unwrap()
+                .configuration
+                .is_none()
+        );
+    }
+    runtime.shutdown().await;
 }
 
 #[tokio::test]

@@ -200,6 +200,7 @@ impl Runtime {
                             if let Some(configuration) = configuration {
                                 let mut state = self.state.lock().await;
                                 let entry = state.devices.get_mut(&id).unwrap();
+                                entry.readback_supported = true;
                                 entry.document.configuration =
                                     configuration.complete_configuration();
                                 entry.document.readback = Some(configuration);
