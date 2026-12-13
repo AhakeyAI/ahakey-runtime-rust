@@ -18,9 +18,56 @@ struct Lever {
     automatic: Arc<AtomicBool>,
     fail: Arc<AtomicBool>,
     reads: Arc<AtomicUsize>,
+    binding_kind: Option<u8>,
+    reversed: bool,
+    information: Option<ahakey_runtime_rust::ahakey::information::DeviceInformation>,
 }
 #[async_trait]
 impl Hardware for Lever {
+    fn information(&self) -> Option<ahakey_runtime_rust::ahakey::information::DeviceInformation> {
+        self.information.clone()
+    }
+    async fn refresh_lever(&mut self) -> Result<ahakey_runtime_rust::ahakey::lever::Reading> {
+        use ahakey_runtime_rust::ahakey::{
+            information::DeviceInformation,
+            lever::{BindingSource, Bindings, Position, Reading},
+        };
+        let hardware = self.refresh().await?;
+        let bindings = self.binding_kind.map(|kind| {
+            let mut positions = [
+                Position {
+                    bind_type: kind.min(3),
+                    action: match kind {
+                        3 => vec![0x73, 1, 4],
+                        4 => vec![0x74, 4, 1, 4, 2, 4],
+                        _ => vec![],
+                    },
+                },
+                Position {
+                    bind_type: 1,
+                    action: vec![],
+                },
+            ];
+            if self.reversed {
+                positions.swap(0, 1);
+            }
+            Bindings {
+                source: BindingSource::Readback,
+                physical_position: hardware.lever_position,
+                positions,
+            }
+        });
+        self.information = bindings.as_ref().map(|bindings| {
+            let mut info = DeviceInformation::new("test-connection".into());
+            info.lever = Some(bindings.clone());
+            info
+        });
+        Ok(Reading {
+            hardware,
+            connection_id: self.information.as_ref().map(|i| i.connection_id.clone()),
+            bindings,
+        })
+    }
     fn configuration_commands(&self, _: &Configuration) -> Result<Vec<Vec<u8>>> {
         Err(Error("UNSUPPORTED_CAPABILITY"))
     }
@@ -40,10 +87,10 @@ impl Hardware for Lever {
             light_mode: 0,
             battery: Some(80),
             brightness: Some(50),
-            lever: Some(if self.automatic.load(Ordering::SeqCst) {
-                "automatic"
+            lever_position: Some(if self.automatic.load(Ordering::SeqCst) {
+                0
             } else {
-                "manual"
+                1
             }),
         })
     }
@@ -62,7 +109,10 @@ fn event(tool: &str, name: &str) -> HookEvent {
         summary: "echo harmless".into(),
     }
 }
-async fn setup() -> (
+async fn setup_with_binding(
+    binding_kind: Option<u8>,
+    reversed: bool,
+) -> (
     tempfile::TempDir,
     Arc<Runtime>,
     Arc<AtomicBool>,
@@ -83,6 +133,9 @@ async fn setup() -> (
                     automatic: automatic.clone(),
                     fail: fail.clone(),
                     reads: reads.clone(),
+                    binding_kind,
+                    reversed,
+                    information: None,
                 }),
             },
             None,
@@ -111,6 +164,68 @@ async fn setup() -> (
         .unwrap();
     (dir, runtime, automatic, fail, reads)
 }
+async fn setup() -> (
+    tempfile::TempDir,
+    Arc<Runtime>,
+    Arc<AtomicBool>,
+    Arc<AtomicBool>,
+    Arc<AtomicUsize>,
+) {
+    setup_with_binding(Some(0), false).await
+}
+
+#[tokio::test]
+async fn automatic_binding_can_be_on_the_lower_position() {
+    let (_dir, runtime, up, _, _) = setup_with_binding(Some(0), true).await;
+    up.store(true, Ordering::SeqCst);
+    let request = runtime
+        .hook_event(event("codex", "PermissionRequest"))
+        .await
+        .unwrap();
+    let id = request["requestId"].as_str().unwrap();
+    assert_eq!(runtime.hook_poll(id).await.unwrap()["decision"], "pending");
+    up.store(false, Ordering::SeqCst);
+    assert_eq!(runtime.hook_poll(id).await.unwrap()["decision"], "allow");
+    runtime.shutdown().await;
+}
+#[tokio::test]
+async fn manual_disabled_shortcut_and_macro_bindings_do_not_approve() {
+    for kind in [1, 2, 3, 4] {
+        let (_dir, runtime, up, _, _) = setup_with_binding(Some(kind), false).await;
+        up.store(true, Ordering::SeqCst);
+        let request = runtime
+            .hook_event(event("codex", "PermissionRequest"))
+            .await
+            .unwrap();
+        assert_eq!(
+            runtime
+                .hook_poll(request["requestId"].as_str().unwrap())
+                .await
+                .unwrap()["decision"],
+            "pending"
+        );
+        runtime.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn unknown_binding_must_not_auto_approve_even_when_physical_position_is_up() {
+    let (_dir, runtime, automatic, _, _) = setup_with_binding(None, false).await;
+    automatic.store(true, Ordering::SeqCst);
+    let request = runtime
+        .hook_event(event("codex", "PermissionRequest"))
+        .await
+        .unwrap();
+    assert_eq!(
+        runtime
+            .hook_poll(request["requestId"].as_str().unwrap())
+            .await
+            .unwrap()["decision"],
+        "pending"
+    );
+    runtime.shutdown().await;
+}
+
 #[tokio::test]
 async fn automatic_approval_requires_a_new_successful_physical_read() {
     let (_dir, runtime, automatic, fail, reads) = setup().await;
@@ -344,6 +459,9 @@ async fn restart_restores_manual_linkage_but_never_automatic_approval_or_pending
                     automatic,
                     fail,
                     reads,
+                    binding_kind: Some(0),
+                    reversed: false,
+                    information: None,
                 }),
             },
             None,
@@ -386,5 +504,86 @@ async fn restart_restores_manual_linkage_but_never_automatic_approval_or_pending
     drop(runtime);
     let runtime = Runtime::open(dir.path().join("state.json")).await.unwrap();
     assert_eq!(runtime.hooks().await["preferences"]["enabled"], false);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn cached_binding_is_not_fresh_approval_proof() {
+    use ahakey_runtime_rust::ahakey::{information::DeviceInformation, lever::Bindings};
+    struct Cached;
+    #[async_trait]
+    impl Hardware for Cached {
+        fn information(&self) -> Option<DeviceInformation> {
+            let mut info = DeviceInformation::new("cached-connection".into());
+            info.lever = Some(Bindings::legacy(Some(0)));
+            Some(info)
+        }
+        fn configuration_commands(&self, _: &Configuration) -> Result<Vec<Vec<u8>>> {
+            panic!("read-only")
+        }
+        async fn connect(&mut self) -> Result<HardwareState> {
+            self.refresh().await
+        }
+        async fn disconnect(&mut self) -> Result<()> {
+            Ok(())
+        }
+        async fn refresh(&mut self) -> Result<HardwareState> {
+            Ok(ahakey_runtime_rust::ahakey::state::X1State::from_bytes(&[
+                0xaa, 0xbb, 0, 80, 50, 1, 0, 0, 6, 0, 60, 0xcc, 0xdd,
+            ])
+            .unwrap()
+            .0)
+        }
+        async fn write_confirmed(&mut self, _: &[u8]) -> Result<()> {
+            panic!("read-only")
+        }
+        // Inherits the position-only default refresh_lever, so even cached
+        // automatic bindings may never satisfy a new approval request.
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(dir.path().join("state.json")).await.unwrap();
+    runtime
+        .register(
+            AhaKey {
+                device_id: "x1".into(),
+                name: "Cached".into(),
+                hardware: Box::new(Cached),
+            },
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while runtime.subscribe().await.0["devices"][0]["connectionState"] != "ready" {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        runtime.subscribe().await.0["devices"][0]["lever"],
+        "automatic"
+    );
+    runtime
+        .configure_hooks(Preferences {
+            enabled: true,
+            device_id: Some("x1".into()),
+            allow_automatic: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let request = runtime
+        .hook_event(event("codex", "PermissionRequest"))
+        .await
+        .unwrap();
+    assert_eq!(
+        runtime
+            .hook_poll(request["requestId"].as_str().unwrap())
+            .await
+            .unwrap()["decision"],
+        "pending"
+    );
     runtime.shutdown().await;
 }

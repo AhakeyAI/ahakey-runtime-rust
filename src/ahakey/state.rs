@@ -3,7 +3,7 @@ pub struct HardwareState {
     pub work_mode: u8,
     pub light_mode: u8,
     pub battery: Option<u8>,
-    pub lever: Option<&'static str>,
+    pub lever_position: Option<u8>,
     pub brightness: Option<u8>,
 }
 

@@ -44,6 +44,8 @@ pub struct KeyEvent {
 pub enum InputMessage {
     #[serde(rename = "state")]
     State(InputState),
+    #[serde(rename = "fnMapping")]
+    FnMapping(crate::voice::function::Status),
     #[serde(rename = "key")]
     Key(KeyEvent),
 }

@@ -19,7 +19,7 @@ impl Hardware for FailingHardware {
             work_mode: 0,
             light_mode: 0,
             battery: Some(50),
-            lever: Some("manual"),
+            lever_position: Some(1),
             brightness: Some(35),
         })
     }
@@ -48,7 +48,7 @@ impl Hardware for DelayedNotification {
             work_mode: 0,
             light_mode: 0,
             battery: Some(82),
-            lever: Some("manual"),
+            lever_position: Some(1),
             brightness: Some(35),
         })
     }

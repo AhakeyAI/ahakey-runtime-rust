@@ -1,7 +1,7 @@
 use ahakey_runtime_rust::{
     input::{InputDevice, InputMessage, InputState, KeyEvent},
     runtime::Runtime,
-    voice::Preferences,
+    voice::{Preferences, Trigger},
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -45,6 +45,7 @@ async fn hardware_events_drive_voice_without_a_studio_subscriber_and_disconnect_
         .configure_voice(Preferences {
             enabled: true,
             input_device_id: Some("hid-1".into()),
+            trigger: Trigger::Hold,
             auto_insert: true,
             ..Default::default()
         })

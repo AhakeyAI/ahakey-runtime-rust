@@ -228,7 +228,8 @@ impl Runtime {
             {
                 return Err(Error("RESOURCE_RECOVERY_PENDING"));
             }
-            self.publish_hardware(&request.device_id, &status).await;
+            self.publish_hardware(&request.device_id, &status, hardware.information())
+                .await;
             if entry.valid
                 && entry.frame_count == asset.info.frame_count
                 && entry.byte_length as usize == asset.info.byte_length

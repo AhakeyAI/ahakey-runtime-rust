@@ -1,5 +1,49 @@
 use super::*;
 
+#[tokio::test]
+async fn authenticated_screen_proposal_and_immutable_derivation_cross_ipc() {
+    let (_directory, runtime) = setup(Box::<MockX1>::default(), true, None).await;
+    let source = oled_png();
+    let asset = runtime
+        .resources
+        .finish(source.clone(), ahakey_runtime_rust::oled::sha256(&source))
+        .await
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(ipc::serve(listener, runtime.clone(), "test-token".into()));
+    let mut client = Client::open(&endpoint).await;
+    client.hello().await;
+    let derived = client
+        .call(
+            "resource.limitFrames",
+            json!({"resourceId":asset.resource_id,"maxFrames":8}),
+        )
+        .await;
+    assert_eq!(derived["result"]["resourceId"], asset.resource_id);
+    let snapshot = client.call("oled.get", json!({"deviceId":"test-x1"})).await;
+    let base = runtime.configuration("test-x1").await.unwrap().base_token;
+    let request = json!({"operationId":"screen-ipc","deviceId":"test-x1","baseToken":base,"items":[{"target":snapshot["result"]["entries"][1]["target"],"resourceId":asset.resource_id,"baseline":{"profile":snapshot["result"]["profile"],"entry":snapshot["result"]["entries"][1]}}]});
+    let accepted = client.call("oled.edit", request.clone()).await;
+    assert_eq!(accepted["result"]["operationId"], "screen-ipc");
+    let finished = terminal(&runtime, "screen-ipc").await;
+    assert_eq!(finished.status, "completed");
+    assert_eq!(finished.oled_receipts.len(), 1);
+    let result = client
+        .call("operation.get", json!({"operationId":"screen-ipc"}))
+        .await;
+    assert_eq!(
+        result["result"]["oledReceipts"][0]["resourceId"],
+        asset.resource_id
+    );
+    assert_eq!(
+        client.call("oled.edit", request).await["result"]["status"],
+        "completed"
+    );
+    runtime.shutdown().await;
+    server.abort();
+}
+
 struct OledFault {
     inner: MockX1,
     commit_before_timeout: bool,

@@ -1,7 +1,11 @@
 //! X1 adapter: BLE session, protocol encoding, notifications and firmware resources.
 mod adapter;
+mod catalog;
 pub mod commands;
 mod connection;
+mod handoff;
+mod k1;
+mod lever;
 mod notifications;
 pub mod oled;
 mod readback;
@@ -20,6 +24,11 @@ pub struct ModelX1 {
     command_char: Option<Characteristic>,
     notifications: Option<Notifications>,
     skip_readback_once: bool,
+    k1_routes: Option<bool>,
+    skip_k1_probe_once: bool,
+    defer_k1_read: bool,
+    information: Option<super::information::DeviceInformation>,
+    k1_pending: Option<k1::Pending>,
 }
 impl ModelX1 {
     pub fn new(peripheral: Peripheral, adapter: Adapter) -> Self {
@@ -29,6 +38,11 @@ impl ModelX1 {
             command_char: None,
             notifications: None,
             skip_readback_once: false,
+            k1_routes: None,
+            skip_k1_probe_once: false,
+            defer_k1_read: false,
+            information: None,
+            k1_pending: None,
         }
     }
 }

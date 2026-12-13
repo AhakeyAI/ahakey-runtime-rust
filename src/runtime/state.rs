@@ -20,11 +20,30 @@ pub(super) enum Job {
     Connect,
     Disconnect,
     Apply(Mutation),
-    ReadConfiguration,
+    ReadConfiguration(Option<crate::configuration::ReadTarget>),
     ReadOled(oneshot::Sender<Result<crate::oled::State>>),
-    RefreshHardware(oneshot::Sender<Result<crate::ahakey::state::HardwareState>>),
+    ReadLever(oneshot::Sender<Result<crate::ahakey::lever::Reading>>),
+    ReadVoiceHandoff {
+        connection_id: String,
+        reply: oneshot::Sender<Result<crate::voice::handoff::Preview>>,
+    },
+    VerifyVoiceHandoff {
+        operation_id: String,
+        connection_id: String,
+        reply: oneshot::Sender<Result<crate::operation::Operation>>,
+    },
+    ReadVoiceInitialization {
+        connection_id: String,
+        reply: oneshot::Sender<Result<crate::voice::initialization::Preview>>,
+    },
+    VerifyVoiceInitialization {
+        operation_id: String,
+        connection_id: String,
+        reply: oneshot::Sender<Result<crate::operation::Operation>>,
+    },
     ResumeConfiguration(Mutation),
     ResumeOled(crate::oled::Upload),
+    ResumeOledEdit(crate::oled::Edit),
     Shutdown,
 }
 pub(super) struct Entry {
@@ -34,6 +53,7 @@ pub(super) struct Entry {
     pub(super) busy: bool,
     pub(super) desired_connected: bool,
     pub(super) lighting_supported: bool,
+    pub(super) readback_supported: bool,
     pub(super) upload_pause: Option<(String, watch::Sender<bool>)>,
 }
 pub(super) struct State {
@@ -42,6 +62,8 @@ pub(super) struct State {
     pub(super) resume_voice: bool,
     pub(super) resume_hooks: bool,
     pub(super) input: crate::input::InputState,
+    pub(super) fn_commands: watch::Sender<crate::voice::function::Command>,
+    pub(super) ahatype: crate::cloud::View,
     pub(super) voice: crate::voice::Controller,
     pub(super) hooks: crate::hooks::Controller,
     pub(super) devices: BTreeMap<String, Entry>,
@@ -50,9 +72,22 @@ pub(super) struct State {
     pub(super) events: broadcast::Sender<Event>,
     pub(super) storage_healthy: bool,
     pub(super) stopping: bool,
+    pub(super) device_scan: super::DeviceScan,
 }
 impl State {
+    pub(super) fn voice_reconfiguration_busy(&self) -> bool {
+        self.journal.operations.values().any(|r| {
+            matches!(
+                r.request,
+                Mutation::VoiceInitialization(_) | Mutation::VoiceHandoff(_)
+            ) && matches!(r.operation.status.as_str(), "accepted" | "running")
+        })
+    }
+
     pub(super) fn emit(&mut self, kind: &'static str, data: Value) {
+        if matches!(kind, "configuration.changed" | "configuration.invalidated") {
+            self.reconcile_voice_route();
+        }
         if matches!(
             kind,
             "device.changed" | "operation.changed" | "configuration.invalidated"
@@ -98,21 +133,45 @@ impl Runtime {
         let snapshot = json!({"instanceId": self.instance_id, "sequence": state.sequence.to_string(),
             "devices": state.devices.values().map(|e| &e.device).collect::<Vec<_>>(),
             "operations": state.journal.operations.values().map(|r| &r.operation).collect::<Vec<_>>(),
-            "input": state.input, "voice": state.voice.view, "hooks": state.hooks});
+            "input": state.input, "voice": state.voice.view, "ahatype": state.ahatype, "hooks": state.hooks, "discovery": state.device_scan});
         (snapshot, receiver)
     }
-    pub async fn input_message(&self, message: crate::input::InputMessage) {
+    pub async fn input_message(self: &std::sync::Arc<Self>, message: crate::input::InputMessage) {
         use crate::input::InputMessage;
         let mut state = self.state.lock().await;
-        if state.stopping {
+        if state.stopping && !matches!(&message, InputMessage::FnMapping(_)) {
             return;
         }
+        let mut deadline = None;
         match message {
+            InputMessage::FnMapping(status) => {
+                let current = state.fn_commands.borrow().clone();
+                if status.request_id == current.request_id
+                    && status.input_device_id == current.input_device_id
+                    && [
+                        "disabled",
+                        "active",
+                        "deviceUnavailable",
+                        "conflict",
+                        "readError",
+                        "writeError",
+                        "restoreError",
+                        "storageError",
+                        "timeout",
+                    ]
+                    .contains(&status.status.as_str())
+                {
+                    state.voice.view.fn_mapping = status;
+                    let view = json!(state.voice.view);
+                    state.emit("voice.changed", view);
+                }
+            }
             InputMessage::State(input) => {
                 if state.input == input {
                     return;
                 }
                 state.input = input.clone();
+                state.reconcile_fn_mapping();
                 state.emit("input.changed", json!(input));
                 if state.hooks.preferences.input_device_id.is_some()
                     && (input.status != "listening"
@@ -144,6 +203,9 @@ impl Runtime {
                     state.voice.view.error = Some("VOICE_INPUT_LOST".into());
                     let view = json!(state.voice.view);
                     state.emit("voice.changed", view);
+                } else if state.voice.reconcile_input(&input) {
+                    let view = json!(state.voice.view);
+                    state.emit("voice.changed", view);
                 }
             }
             InputMessage::Key(event) => {
@@ -164,7 +226,19 @@ impl Runtime {
                         let view = json!(state.hooks);
                         state.emit("hooks.changed", view);
                     }
-                    if state.voice.key(&event) {
+                    let prior_deadline = state.voice.deadline();
+                    // A modifier chord is not the standalone F18 route. Releases
+                    // still reach the captured owner after modifiers change.
+                    let modified = state.input.devices.iter().any(|d| {
+                        d.input_device_id == event.input_device_id
+                            && d.pressed_usages
+                                .iter()
+                                .any(|usage| (224..=231).contains(usage))
+                    });
+                    if (!event.pressed || !modified) && state.voice.key(&event) {
+                        if state.voice.deadline() != prior_deadline {
+                            deadline = state.voice.deadline();
+                        }
                         let view = json!(state.voice.view);
                         state.emit("voice.changed", view);
                     }
@@ -172,5 +246,19 @@ impl Runtime {
             }
         }
         state.restore_features();
+        drop(state);
+        if let Some(ticket) = deadline {
+            let runtime = std::sync::Arc::downgrade(self);
+            tokio::spawn(async move {
+                tokio::time::sleep_until(ticket.at).await;
+                if let Some(runtime) = runtime.upgrade() {
+                    let mut state = runtime.state.lock().await;
+                    if !state.stopping && state.voice.threshold(ticket) {
+                        let view = json!(state.voice.view);
+                        state.emit("voice.changed", view);
+                    }
+                }
+            });
+        }
     }
 }

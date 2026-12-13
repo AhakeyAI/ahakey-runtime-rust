@@ -90,8 +90,8 @@ pub struct Prepared {
     pub info: Resource,
     pub bytes: Vec<u8>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Entry {
     pub target: Target,
     pub valid: bool,

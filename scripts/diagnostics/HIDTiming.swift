@@ -4,6 +4,7 @@ import Darwin
 
 // Read-only timing probe for one named keyboard. Never prints usages or typed text.
 final class Timing {
+    let product: String
     var downAt: [UInt32: UInt64] = [:]
     var previousUp: [UInt32: UInt64] = [:]
     var downCount = 0
@@ -11,12 +12,19 @@ final class Timing {
     var quickRepresses = 0
     var queueDelays: [Double] = []
     var timebase = mach_timebase_info_data_t()
-    init() { mach_timebase_info(&timebase) }
+    init(product: String) {
+        self.product = product
+        mach_timebase_info(&timebase)
+    }
+    func accepts(_ device: IOHIDDevice) -> Bool {
+        (IOHIDDeviceGetProperty(device, kIOHIDProductKey as CFString) as? String) == product
+    }
     func milliseconds(_ ticks: UInt64) -> Double {
         Double(ticks) * Double(timebase.numer) / Double(timebase.denom) / 1_000_000
     }
     func receive(_ value: IOHIDValue) {
         let element = IOHIDValueGetElement(value)
+        guard accepts(IOHIDElementGetDevice(element)) else { return }
         guard IOHIDElementGetUsagePage(element) == 7 else { return }
         let usage = IOHIDElementGetUsage(element)
         guard usage > 3 else { return }
@@ -50,7 +58,7 @@ final class Timing {
 }
 let product = CommandLine.arguments.dropFirst().first ?? "vibe code B1D2"
 let duration = CommandLine.arguments.count > 2 ? Double(CommandLine.arguments[2]) ?? 30 : 30
-let timing = Timing()
+let timing = Timing(product: product)
 let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
 IOHIDManagerSetDeviceMatching(manager, [kIOHIDProductKey: product] as CFDictionary)
 IOHIDManagerRegisterInputValueCallback(manager, { context, result, _, value in
@@ -63,7 +71,9 @@ guard result == kIOReturnSuccess else {
     print(String(format: "HID_OPEN_FAILED 0x%08x; macOS may require Input Monitoring access", result))
     exit(2)
 }
-let devices = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> ?? []
+// Some macOS versions return devices outside the manager's matching dictionary.
+// Enforce the same product check both here and on every input callback.
+let devices = (IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> ?? []).filter(timing.accepts)
 guard !devices.isEmpty else { print("TARGET_KEYBOARD_NOT_FOUND"); exit(3) }
 print("READY: read-only keyboard timing for \(Int(duration)) seconds. No key identities or text are logged.")
 fflush(stdout)

@@ -133,12 +133,15 @@ jobs:
       - name: Clippy
         if: matrix.target == 'aarch64-apple-darwin'
         run: cargo clippy --locked --all-targets --target "$RUST_TARGET" -- -D warnings
+      - name: Native speech regression
+        if: runner.os == 'macOS'
+        run: python3 scripts/test-speech-native.py
       - name: Build macOS input helper
         if: runner.os == 'macOS'
         env:
           SWIFT_TARGET: ${{ matrix.swift_target }}
         run: |
-          swiftc -O -swift-version 5 -target "$SWIFT_TARGET" native/macos/InputMonitor.swift \
+          swiftc -O -swift-version 5 -target "$SWIFT_TARGET" -parse-as-library native/macos/InputMonitor.swift native/macos/HIDFunctionKeyBridge.swift \
             -o "target/$RUST_TARGET/release/ahakey-input-monitor"
       - name: Build native installer
         run: |

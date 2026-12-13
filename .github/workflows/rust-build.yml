@@ -20,6 +20,8 @@ jobs:
         run: cargo build --locked
       - name: Run tests
         run: cargo test --locked
+      - name: Native speech regression
+        run: python3 scripts/test-speech-native.py
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 

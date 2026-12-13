@@ -1,6 +1,6 @@
 # AhaKey X1 蓝牙通信与 Runtime 联调手册
 
-核对日期：2026-09-29。面向固件、Rust Runtime、Studio 和第三方联调人员。
+源码核对日期：2026-12-08。面向固件、Rust Runtime、Studio 和第三方联调人员。
 本文描述当前本地源码实现，不代表连接中的实物已经运行相同固件。
 
 ## 1. 先分清三种“地址”
@@ -60,22 +60,41 @@ PY
 
 本次固件依据为远端 [Fireware-harness `076382b`](https://github.com/AhakeyAI/AhaKey-X1-hardware-source/tree/076382b2214289ac7bc1735d669d7de78730c4da)；生产源码与已验收的 `70ca334` 相同。
 设备以 `0x9F` catalog 标识，不能从分支名或本地源码判断实物已运行相同构建。
+2026-11-16 使用 hw2 / 1.0.1 真机核验了完整配置读回、OLED 资源元数据、重连和亮度写入/恢复。
+Runtime 按实际结构化回复判定功能支持，不维护固件 catalog 白名单。
 
 | 功能 | 固件协议 | 当前 Rust Runtime |
 | --- | --- | --- |
 | 完整状态、模式通知 | `00`、`9B` | 接收推送，空闲时每 100 毫秒查询状态补充未推送的变化 |
 | 配置写入和保存 | `73/84/85/04` | 串行确认，亮度回读验证 |
-| 身份 | `9F` catalog | 匹配 catalog，再验证查询结构 |
+| 身份 | `9F` catalog | 发布完整固件标识、版本及 HW1/HW2；功能支持按本次连接的查询结果记录 |
 | 按键动作和描述 | `87 mode key` | 连接、重连、重启自动读回 |
+| Voice/K1 独立路由 | `9E` v1 | 查询结构化能力；支持时使用 CRC/nonce 事务写入 K1 |
 | 亮度和灯效 | `88 00`、`88 01 mode state` | 自动读回并投影到 configuration.get |
 | OLED 图片资源 | `88` 元数据、`8A/B/C` 上传 | 已接入查询、上传、暂停与继续 |
 | 灯效预览、资源清除 | `89`、`8D` | 尚无应用接口 |
-| 模式、休眠、语音引导、拨杆 | `92/95/96/97` | 尚无对应配置接口；`96` 是语音引导 |
+| 拨杆绑定 | `97` | `lever.get` 读取；`lever.edit` 校验编辑基线、替换两档并读回确认 |
+| 模式、休眠、语音引导 | `92/95/96` | 尚无对应配置接口；`96` 是语音引导 |
 | AI 呈现 | `90/98/99/9A` | 尚无对应应用接口；`98` 只设置 |
 
 `configuration.get` 返回 Runtime 已读到的设备数据，自身不触发 BLE 查询。
 动作、描述及其他现有可写字段完整可读且可表示时，自动生成完整 configuration；不可读字段保留未知。
 读取的是设备保存的配置，实际物理键输出仍需结合该构建的按键处理路径验收。
+
+### 设备身份、能力与信号的有效范围
+
+`device.list` / `device.changed` 的设备对象新增可选 `information`，旧版客户端可忽略。
+它包含 `connectionId`、`firmware`、`capabilities` 和 `signal`；进入连接中或断开时清空，
+重连生成新 `connectionId`，同一进程里的另一台设备保留自己的信息。
+
+- `firmware.status` 为 `unread`、`reported`、`legacy` 或 `invalid`。有效 `9F` 回复中的可打印 ASCII 标识原样保留为 `catalogKey`；符合原生完整命名规则时提取 `hardwareRevision` 和 `protocolProfile`，版本显示为 `1.0.1-r001`。旧固件仅回复成功 ACK 时记录 `legacy`，不猜硬件版本。
+- `capabilities.fields` 用 `brightness`、`key:<mode>:<index>`、`lights:<mode>` 记录当前连接各组件的查询支持；某项不支持不会抹掉其他组件的观察值。普通读取允许部分结果，缺少亮度为 `null`，缺少按键为未知。单键/亮度编辑和保存核对只查询目标组件。
+- `capabilities` 分别记录 `configurationReadback`、`k1Routes`、`consumerRoutes`、`oledResources`：`supported` 表示结构化查询已确认，`unsupported` 表示对应查询已确认未提供支持，`unknown` 表示尚未核对或未取得结果。Consumer 还要求成功读取当前连接的 K1 路由。标识文本不授予功能，也不证明正在运行的固件镜像已经签名验证。
+- K1 结果不跨连接缓存。一次失败探测后的下一次读回跳过该探测，保持 `unknown`；后续显式读取可以重试。未核对 K1 时拒绝自动退回旧 Voice 写入路径并返回 `CAPABILITY_UNVERIFIED`；精确旧协议身份加上用户明确确认的 `unverified` 单键编辑仍可使用既有兼容路径。
+- macOS 空闲时每 3 秒通过当前连接的 CoreBluetooth `readRSSI` 获取信号，单次最多等待 500 毫秒；不复用扫描 RSSI。`signal` 包含 `dbm` 和 `observedAtMs`，查询失败则清空；其他平台目前不提供信号值。Studio 在样本超过 10 秒时隐藏信号值。
+- Studio 仅在 Runtime 在线且设备 `ready` 时展示当前电量、模式、拨杆和身份。旧 Runtime 未提供 `information` 时显示“未读取”，不影响其他功能。
+
+签名目录验证、完整的逐字段能力模型和 Battery Service 电量回退仍待移植。
 
 ## 3. 内部架构与数据流
 
@@ -123,7 +142,7 @@ flowchart TD
 ### 连接与并发约定
 
 1. 按服务 `7340` 查询已知外设并扫描，名称忽略大小写后须以 `ahakey` 或 `vibe code` 开头。
-2. 自动选择后，本次进程固定使用该设备；`--device-id` 可精确指定。
+2. 持续发现并为新身份登记独立 worker；`--device-id` 可限制只登记指定设备。重复发现不会替换已有 worker，也不会自动重连显式断开的设备。
 3. macOS 每次连接前按外设 UUID 重新 retrieve，避免使用已失效的 Peripheral。
 4. 连接、发现特征、建立通知流、订阅 `7344`，然后向 `7343` 发 `00` 状态查询。
 5. 状态解析成功即可 ready；ready 表示配置通信就绪，不等于 HID 键盘已可输入。
@@ -149,8 +168,11 @@ Rust 当前先筛选 service=`7340`、characteristic=`7344`，再重组完整帧
 
 - opcode=`00`：必须通过状态解析才完成状态查询。
 - 其他请求：opcode 匹配、status=`00` 后交给具体协议解码器校验长度、地址和字段。
-- 除 `87` 的精确六字节 status 2/3 留给读回处理外，非零 status 映射为 `DEVICE_REJECTED`；原始码见 `ble.rx`。
-- 同一 opcode 没有请求 ID；迟到回复可能混淆下一次请求，因此失败会断开旧会话。
+- `87` 的精确六字节 status 2/3 留给读回处理；K1 能力查询的明确否定响应结束能力探测，其余匹配请求的非零 status 映射为 `DEVICE_REJECTED`。
+- 等待层按完整请求匹配：`87` 核对模式与键号，`88` 核对查询类型及模式／状态／素材位置，`9E` K1 核对版本、动作、nonce/token、档位及分块进度。不属于当前请求的响应继续等待，不交给当前字段解码器。
+- `95/96/97` 读取与写入 ACK 按长度区分。泛化 ACK 只在明确的兼容探测路径结束查询，不证明读回或能力支持。
+- 每次 GATT 写入前排空已到达的旧响应，同时保留状态通知。命令发送或响应等待被取消、超时或失败后，旧连接不再接纳下一次写入；断连事件优先于缓存响应和状态。
+- 无请求编号的旧式 ACK 仍依赖串行命令、连接失效处理与业务读回核对，不能提供事务 ID 协议的去重保证。
 - GATT 写入成功和设备协议成功是两层确认。ACK 成功也不等于已验证业务效果。
 
 通用状态常量为 `00` 成功、`01` 参数格式错误、`02` 越界、`03` 数据过长；各命令仍需按具体协议解释。不能只看 status=0 判断支持，应校验结构化回复。
@@ -162,10 +184,13 @@ Rust 当前先筛选 service=`7340`、characteristic=`7344`，再重组完整帧
 
 Runtime 在每个 BLE 会话内拼接 `7344` 通知；帧头、帧尾可以跨通知，也可连续处理多帧。
 `87` 按动作和描述长度确定边界，`88` 按查询类型确定长度，`97` 按各档位动作长度确定边界，
-因此二进制内容中的 `AA BB` / `CC DD` 不会被误判为帧边界。catalog 文本和状态/ACK 按帧尾识别。
-取消等待保留当前片段；断线或解析错误清空缓存。未完成帧最多 255 字节，对应固件回复长度字段上限。
+`00` 区分 12／13 字节状态帧，`9E` 区分 K1、恢复及 ACR3／ACR4 的包络长度，包含错误响应里的二进制关联号。
+这些类型化内容中的 `AA BB` / `CC DD` 不会被误判为帧边界；catalog 文本与普通 ACK 按帧尾识别。
+取消空闲通知轮询保留当前片段；取消在途命令使连接失效。断线或解析错误清空缓存。
+未完成帧最多 255 字节，对应固件回复长度字段上限。ACR3／ACR4 包络重组不代表已接入其资源上传功能。
 
-`ble.rx` 记录各个原始通知，`ble.frame` 记录拼接后的完整帧。小 MTU 真机联调应核对 catalog、
+`ble.rx` 记录各个原始通知，`ble.frame` 记录拼接后的完整帧；`connectionId` 区分同一设备的不同连接。
+`ble.interleaved` 的 `requestMismatch` 表示响应未匹配当前请求。小 MTU 真机联调应核对 catalog、
 长按键读回以及重连后的 `configuration.get`，同时确认模式推送和命令 ACK 正常。
 
 本次仅处理回复重组；命令发送仍使用平台的 GATT `WithResponse` 写入。
@@ -230,7 +255,7 @@ RX: AA BB 00 5C 32 01 00 02 00 01 23 CC DD
 | 5..6 | 固件版本常量 | 01 00 | 不投影；`9F` 返回 catalog |
 | 7 | 当前模式 | 02=模式索引2 | 0..3；越界则整帧无效 |
 | 8 | 当前灯效 | 00 | HardwareState 保留，Device DTO 未暴露 |
-| 9 | 拨杆 | 01 | 0→automatic，1→manual，其余→null |
+| 9 | 拨杆物理位置 | 01 | `leverPosition`：0→上档，1→下档，其余→null；不推断绑定动作 |
 | 10 | 亮度 | 23=35 | 有该扩展字段且 1..100 时有效 |
 | 11..12 | 帧尾 | CC DD | 校验 |
 
@@ -256,11 +281,30 @@ sequence 为单字节，可从255回到0；不能按无限递增数字比较。�
 ```text
 TX: AA BB 9F CC DD
 RX: AA BB 9F 00 <ASCII catalog> CC DD
-catalog: x1-c582-hw1-p1-1.0.0-r001
+catalog 示例：x1-c582-hw1-p1-1.0.0-r001
+             x1-c582-hw2-p1-1.0.1-r001
 ```
 
-catalog 相同仍需结构化查询回复确认支持。未知 catalog 不尝试配置读回。
-通用成功 ACK 不作为功能支持证据；查询超时/拒绝后关闭旧会话。
+catalog 内容仅用于诊断，不作为功能白名单；新版本或未知 catalog 继续执行只读查询。
+即使 `9F` 只返回通用成功 ACK，也由后续结构化回复决定支持情况。
+配置读回校验亮度、键位及灯效回复；OLED 单独校验资源元数据。
+通用字段 ACK 不作为功能支持证据；帧结构、长度、查询地址和字段范围仍须通过校验。
+查询超时/拒绝后关闭旧会话，沿用现有重连和旧固件恢复流程。
+
+### `9E` Voice/K1 路由
+
+具有 K1 独立存储的固件在 `04` 保存时把路由投影回普通键位表；不能用 `73` 改写 K1 后仅凭保存 ACK 判断成功。
+
+请求能力：`AA BB 9E 01 00 <nonce:u32le> CC DD`。
+成功回复：`AA BB 9E 00 01 00 <原nonce:u32le> <flags> <modeCount> CC DD`。
+Runtime 严格校验 nonce、flags=3 和 modeCount=4；通用六字节 ACK 与明确否定回复均不授予能力。超时或无效回复关闭本次会话；重连后的下一次整批读取跳过 K1 探测，Voice 动作保持未知，其他组件仍可读。后续显式读取可重试。
+
+K1 动作使用版本 1 的 `20` begin、`21` chunk、`22` commit。单模式路由序列化为 102 字节：kind、actionLength、最多 100 字节动作及零填充。kind=0 的普通动作为空或 `73/74 + payloadLength + payload`；kind=1 的 Consumer 动作为两字节小端 usage，范围 1..0x3ff，余下字节必须为零。每个 chunk 最多 47 字节，事务校验 CRC32、token、模式和已接收偏移；commit 后仍须完成保存及保存后的字段读回。
+成功回复按子命令使用固定长度重组，nonce、token 或 CRC 中的 `CC DD` 不会提前截断帧。
+
+读取请求为 `AA BB 9E 01 10 <nonce:u32le> <mode> <offset> <count> CC DD`。成功回复为 `AA BB 9E 00 01 10 <nonce:u32le> <mode> <offset> <totalLength:u16le> <crc:u32le> <data> CC DD`。Runtime 每次读取最多 20 字节，共六块，校验模式、偏移、总长 102、整批 CRC 和零填充。CRC 在分块间变化返回 `CONFIGURATION_CHANGED`；通用 ACK 不能冒充路由数据。
+
+Consumer 在普通 `87` 查询中的动作投影为零；必须用真实 K1 记录解码，不能视为禁用。可解析的普通投影须与路由一致。原始记录保存在 `readback.modes[].keys[].voiceRoute`；即使其他模式的长宏无法由 `87` 完整表示，仍能用原始记录保护其路由。局部 K1 修改对其余模式建立持久基线，并在保存前后、重启恢复时核对。
 
 ### `87` 按键动作与描述
 
@@ -290,9 +334,63 @@ state=0..8，effect=0..16；资源元数据使用 selector 2/3，见 [OLED API](
 可表示的完整读回成为本次会话基线；不可表示动作、非 ASCII 描述和失败状态保留未知及原始数据。
 `taskLightMode` 为 null，不发送不存在的 `98` 查询。读回不写设备，读取当前 RAM 不代表已验证断电保存。
 
+### `97` 拨杆位置与绑定读取
+
+`lever.get {"deviceId":"…"}` 在设备 worker 内排队，返回更新后的 Device，并发送 `device.changed`。
+设备必须在线且空闲；读回不发送配置写入。新字段 `leverPosition` 只表示物理位置，
+现有 `lever` 字段只表示已经核对的绑定动作：`automatic`、`manual`、`disabled`、`shortcut`、`macro` 或 `null`。
+
+```text
+TX: AA BB 97 CC DD
+RX: AA BB 97 00 <physicalPosition> 02 <bindType0> <len0> <action0...> <bindType1> <len1> <action1...> CC DD
+```
+
+两档绑定保存在 `information.lever`，包含 `source`（`readback` 或 `legacy`）、
+读回时的 `physicalPosition` 和 `positions`。bindType 0/1/2 分别为自动批准、手动批准、不执行，
+action 必须为空；bindType 3 为自定义动作。快捷键 `73` 与宏 `74` 使用原生动作校验，
+两档动作合计最多 52 字节；未知或不合法动作不映射成自动批准。
+
+每次自动审批使用新的 `00 → 9F → 97 → 00` 查询结果，核对绑定读回时的档位与最终状态。
+精确旧式 `9F` 成功 ACK 加上同连接的独立状态才走旧协议上自动／下手动的路径，不查询 `97`。
+全部读取限制在 3 秒内；失败或取消使连接失效。审批还核对 connectionId、物理模式、当前档位、
+用户启用状态和审批版本，缓存的绑定不能作为新的放行依据。`97` 写 ACK 不会完成绑定读取。
+
+Studio 的键盘画布与顶部栏跟随 `leverPosition`；设备信息单独显示当前绑定并可读取两档绑定。
+旧 Runtime 缺少位置或绑定证据时显示未知；不会从“自动批准”反推出上档。
+两档编辑、保存前冲突检查和写后读回已接入，见下方写入契约。
+
+### `lever.edit` 两档确认写入
+
+请求包含 `operationId`、`deviceId`、`connectionId`、`baseline`、`positions`。
+`baseline` 是开始编辑时冻结的两档原值，`positions` 是本次完整两档目标；均为两个
+`{ "bindType": 0, "action": [] }` 对象。`connectionId` 来自最新的 `lever.get`，
+不使用普通按键配置的 `baseToken`，也不会使其他组件的基线失效。
+
+Runtime 将任务写入持久 journal 后由唯一设备 worker 执行：
+
+1. 在同一连接重新读取两档，逐字节比较 `baseline`，有变化则返回 `LEVER_CONFLICT`，无设备写入。
+2. 与目标已经一致时返回确认回执，`wrote=false`；否则先持久记录可能产生的效果，再发唯一一条 `97 01` 两档设置。
+3. 设置应答后重新读取并核对两档，完全一致才完成。此命令沿用原生协议自身的保存行为，不追加普通键位 `04` 保存命令。
+4. 写后不一致为 `LEVER_READBACK_MISMATCH`，效果为 `unknown`，不提供成功回执。读取最多等待 3 秒，写入最多等待 5 秒；超时使连接失效。
+
+冲突内容保存在 `Operation.leverConflict={connectionId,current}`，成功内容保存在
+`Operation.leverReceipt={connectionId,positions,wrote}`，均跨事件、任务查询和重启保留。
+确认覆盖时，客户端以用户审阅过的 `current` 作为新请求的 `baseline`；再次发生变化仍会冲突，
+不存在跳过比较的 `force` 参数。请求 ID 去重在连接检查之前执行，失去回复后可查询原任务。
+未完成任务在 Runtime 重启后标为失败／效果未知，不自动重写。
+
+Studio 通过键盘画布的拨杆进入全局检查器，支持查看、修改/Cmd+E、返回、写入、继续编辑和完成编辑。
+两档独立选择自动批准、手动批准、快捷键、宏或不执行；快捷键支持录入。单独将一档改为自定义时，
+尚未手动编辑的另一档设为“不执行”。两档动作共用 52 字节限制，宏必须释放全部按键。
+原始动作无法完整表示时保留原值，由用户明确选择重建。
+
+草稿按设备保存，切换模式或组件退出编辑但不丢草稿。只有对应连接、目标值与草稿版本均匹配的
+确认回执才清除未写入标记。重连后迟到的读取不能替换新基线，ACK-only 结果不清除草稿。
+旧协议只有出厂审批语义，不开放自定义绑定写入；签名固件目录门控及实机持久保存验收仍待补齐。
+
 ### 尚未开放给应用的命令
 
-`92` 模式、`95` 休眠、`96` 语音引导、`97` 拨杆、`98/99/9A` AI 呈现需各自应用接口。
+`92` 模式、`95` 休眠、`96` 语音引导、`98/99/9A` AI 呈现需各自应用接口。
 `98` 为设置命令，`99` 使用该构建的带版本四槽完整快照，`9A` 不提供旧式任务状态查询。
 固件已有命令不等于 Runtime 已开放对应 WebSocket 方法。
 
@@ -333,7 +431,7 @@ AA BB 73 73 00 01 09 CC DD    写 F
 AA BB 04 CC DD                保存
 ```
 
-每个命令分别等待同 opcode ACK。`accepted` 只表示已入队和记录，不代表完成。
+每个命令分别等待符合请求契约的应答。`accepted` 只表示已入队和记录，不代表完成。
 completed 表示全部达到现有确认规则；仍要实测按键输出和断电持久性。
 失败可能部分生效，不能凭超时认定没写入。同 operationId 同内容幂等；断线后优先
 查询旧 ID，不能盲目生成新 ID 重试。重新连接会使 baseToken 和配置基线失效。
@@ -342,10 +440,12 @@ completed 表示全部达到现有确认规则；仍要实测按键输出和断�
 
 | 参数/常量 | 当前值 | 修改入口 |
 | --- | --- | --- |
-| 主动扫描等待 | 3秒 | `protocol/ble.rs::find_x1` |
-| 未发现设备后重试 | 10秒 | `protocol/ble.rs::discover` |
+| 主动扫描收集窗口 | 3秒 | `protocol/ble.rs::BluetoothScanner::scan` |
+| 整轮发现上限 / 停止扫描清理 | 12秒 / 3秒 | `protocol/ble.rs::run` |
+| 每轮结束后继续发现 | 10秒，可由 `device.scan` 提前唤醒 | `protocol/ble.rs::run` |
 | 断连后连接重试 tick | 3秒 | `runtime/worker.rs` |
 | GATT连接建立超时 | 15秒 | `ModelX1::connect` |
+| 单组件读取与状态核对 | 14秒；一次尝试 | `runtime/readback.rs` |
 | 自动读回总上限 | 45秒；最多采集3次 | `ModelX1::read_configuration` |
 | 单命令写入+响应总超时 | 4秒 | `ModelX1::exchange` |
 | 断开超时 | 3秒 | `ModelX1::disconnect` |
@@ -393,7 +493,7 @@ cargo run --locked --example runtime-keymap -- --device-id 'x1-REPLACE_WITH_ID' 
 | 现象 | 优先检查 |
 | --- | --- |
 | 扫不到设备 | 蓝牙授权、广告中的7340服务、名称前缀、是否选错deviceId |
-| IPC已连上但无设备 | IPC服务和BLE发现独立；看 `ble.discovery/notFound` |
+| IPC已连上但无设备 | IPC服务和BLE发现独立；看 `snapshot.discovery` / `discovery.changed` 和 `ble.discoveryFailed` |
 | 有GATT写成功但4秒超时 | 7344是否订阅、响应opcode/首尾、长度、MTU；看exchange.phase |
 | 大查询超时但00正常 | 对照 ble.rx 各分片与 ble.frame 完整帧，检查是否缺片、长度不符或固件未回复 |
 | 模式/拨杆不更新 | 是否真的发00/9B、9B是否9字节、mode/source是否合法 |

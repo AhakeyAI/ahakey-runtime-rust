@@ -46,7 +46,7 @@ async fn hardware_notifications_reach_websocket_without_waiting_for_status_poll(
                 work_mode: 0,
                 light_mode: 0,
                 battery: Some(82),
-                lever: Some("manual"),
+                lever_position: Some(1),
                 brightness: Some(35),
             },
         }),
@@ -65,7 +65,7 @@ async fn hardware_notifications_reach_websocket_without_waiting_for_status_poll(
             work_mode: 3,
             light_mode: 0,
             battery: Some(82),
-            lever: Some("manual"),
+            lever_position: Some(1),
             brightness: Some(35),
         }))
         .await

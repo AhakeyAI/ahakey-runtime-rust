@@ -28,12 +28,16 @@ impl ModelX1 {
                 .notifications
                 .as_mut()
                 .ok_or(Error("DEVICE_NOT_READY"))?;
-            self.peripheral
-                .write(characteristic, command, WriteType::WithResponse)
+            notifications
+                .exchange(command, async {
+                    self.peripheral
+                        .write(characteristic, command, WriteType::WithResponse)
+                        .await
+                        .map_err(|_| Error("DEVICE_DISCONNECTED"))?;
+                    phase = "protocol response";
+                    Ok(())
+                })
                 .await
-                .map_err(|_| Error("DEVICE_DISCONNECTED"))?;
-            phase = "protocol response";
-            notifications.response(command[2]).await
         })
         .await
         .unwrap_or(Err(Error("DEVICE_TIMEOUT")));
@@ -129,12 +133,71 @@ impl ModelX1 {
             eprintln!("X1 BLE subscribe: {error}");
             Error("DEVICE_NOT_READY")
         })?;
+        self.k1_routes = None;
+        self.information = Some(crate::ahakey::information::DeviceInformation::new(
+            self.notifications.as_ref().unwrap().connection_id(),
+        ));
         // The worker performs optional configuration readback after this opens.
         self.refresh().await
     }
 }
 #[async_trait]
 impl super::transport::CommandTransport for ModelX1 {
+    async fn read_voice_route(&mut self, mode: u8) -> Result<Option<super::k1::Route>> {
+        if self.k1_routes.is_none() {
+            if self.defer_k1_read {
+                return Err(Error("CAPABILITY_UNVERIFIED"));
+            }
+            self.skip_k1_probe_once = true;
+            self.k1_routes = Some(super::k1::supported(self, super::k1::nonce()).await?);
+            self.skip_k1_probe_once = false;
+        }
+        if let Some(info) = &mut self.information {
+            use crate::ahakey::information::Observation;
+            info.capabilities.k1_routes = if self.k1_routes == Some(true) {
+                Observation::Supported
+            } else {
+                Observation::Unsupported
+            };
+        }
+        if self.k1_routes == Some(true) {
+            let route = super::k1::read_mode(self, mode).await?;
+            if let Some(info) = &mut self.information {
+                info.capabilities.consumer_routes =
+                    crate::ahakey::information::Observation::Supported;
+            }
+            Ok(Some(route))
+        } else {
+            if let Some(info) = &mut self.information {
+                info.capabilities.consumer_routes =
+                    crate::ahakey::information::Observation::Unsupported;
+            }
+            Ok(None)
+        }
+    }
+
+    async fn read_legacy_voice_state(&mut self) -> Result<Option<u8>> {
+        super::readback::legacy_voice_state(self).await
+    }
+
+    fn observe_readback(
+        &mut self,
+        target: &crate::configuration::ReadTarget,
+        support: crate::ahakey::information::Observation,
+    ) {
+        if let Some(info) = &mut self.information {
+            info.capabilities
+                .fields
+                .insert(target.capability_key(), support);
+        }
+    }
+
+    fn observe_identity(&mut self, identity: crate::ahakey::information::FirmwareIdentity) {
+        if let Some(info) = &mut self.information {
+            info.firmware = identity;
+        }
+    }
+
     async fn query(&mut self, command: &[u8]) -> Result<Vec<u8>> {
         let result = self.exchange(command).await;
         if command[2] == 0x9f

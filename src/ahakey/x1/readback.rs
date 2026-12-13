@@ -1,12 +1,12 @@
-//! Configuration readback for Fireware-harness 076382b (production sources 70ca334).
+//! Typed configuration readback, verified with production captures and physical hw2.
 use super::{
     commands::{frame, valid_frame},
     transport::CommandTransport,
 };
 use crate::{
     configuration::{
-        Action, ConfigurationReadback, EFFECTS, Light, MODIFIERS, MacroStep, ROLES, ReadbackDevice,
-        ReadbackKey, ReadbackMode, STATES,
+        Action, ConfigurationReadback, EFFECTS, Light, MODIFIERS, MacroStep, ROLES, ReadbackKey,
+        ReadbackMode, STATES,
     },
     error::{Error, Result},
 };
@@ -29,7 +29,7 @@ fn structured(response: &[u8], opcode: u8) -> Result<()> {
     Ok(())
 }
 
-fn key(response: &[u8], mode: u8, index: u8) -> Result<ReadbackKey> {
+pub(super) fn key(response: &[u8], mode: u8, index: u8) -> Result<ReadbackKey> {
     // Only locally valid addresses are queried, with one outstanding exchange.
     // Firmware status 2/3 has no address and leaves this key unknown.
     if response == frame(0x87, &[2]) || response == frame(0x87, &[3]) {
@@ -38,6 +38,8 @@ fn key(response: &[u8], mode: u8, index: u8) -> Result<ReadbackKey> {
             action: None,
             description: None,
             raw_binding: vec![],
+            voice_route: None,
+            legacy_voice_state: None,
             raw_description: None,
             read_status: Some(response[3]),
         });
@@ -73,73 +75,133 @@ fn key(response: &[u8], mode: u8, index: u8) -> Result<ReadbackKey> {
         action: action(&raw_binding).ok(),
         description,
         raw_binding,
+        voice_route: None,
+        legacy_voice_state: None,
         raw_description: Some(raw_description),
         read_status: Some(0),
     })
 }
 
-async fn collect(io: &mut impl CommandTransport) -> Result<ConfigurationReadback> {
-    let brightness = io.query(&frame(0x88, &[0])).await?;
-    structured(&brightness, 0x88)?;
-    if brightness.len() != 8 || brightness[4] != 0 || brightness[5] > 100 {
+async fn brightness(io: &mut impl CommandTransport) -> Result<u8> {
+    let response = io.query(&frame(0x88, &[0])).await?;
+    structured(&response, 0x88)?;
+    if response.len() != 8 || response[4] != 0 || response[5] > 100 {
         return Err(invalid());
     }
-    let mut modes = Vec::new();
-    for mode in 0..4 {
-        let mut keys = Vec::new();
-        for index in 0..4 {
-            keys.push(key(
-                &io.query(&frame(0x87, &[mode, index])).await?,
-                mode,
-                index,
-            )?);
+    Ok(response[5])
+}
+async fn lights(io: &mut impl CommandTransport, mode: u8) -> Result<Vec<Light>> {
+    let mut lights = Vec::new();
+    for (state, name) in STATES.iter().enumerate() {
+        let response = io.query(&frame(0x88, &[1, mode, state as u8])).await?;
+        structured(&response, 0x88)?;
+        if response.len() != 10 || response[4..7] != [1, mode, state as u8] {
+            return Err(invalid());
         }
-        let mut lights = Vec::new();
-        for (state, name) in STATES.iter().enumerate() {
-            let response = io.query(&frame(0x88, &[1, mode, state as u8])).await?;
-            structured(&response, 0x88)?;
-            if response.len() != 10 || response[4..7] != [1, mode, state as u8] {
-                return Err(invalid());
-            }
-            lights.push(Light {
-                state: (*name).into(),
-                effect: EFFECTS
-                    .get(response[7] as usize)
-                    .ok_or_else(invalid)?
-                    .to_string(),
-            });
-        }
-        modes.push(ReadbackMode { mode, keys, lights });
+        lights.push(Light {
+            state: (*name).into(),
+            effect: EFFECTS
+                .get(response[7] as usize)
+                .ok_or_else(invalid)?
+                .to_string(),
+        });
     }
-    Ok(ConfigurationReadback {
-        device: ReadbackDevice {
-            brightness_percent: brightness[5],
-            task_light_mode: None,
-        },
-        modes,
-    })
+    Ok(lights)
 }
 
+pub(super) async fn read_selected(
+    io: &mut impl CommandTransport,
+    selection: &crate::configuration::ReadSelection,
+) -> Result<Option<ConfigurationReadback>> {
+    use crate::{ahakey::information::Observation, configuration::ReadTarget};
+    if selection.0.is_empty() {
+        return Err(Error("INVALID_PARAMS"));
+    }
+    for target in &selection.0 {
+        target.validate()?;
+    }
+    super::catalog::observe(io).await?;
+    let mut read = ConfigurationReadback::default();
+    for target in &selection.0 {
+        // Invalidate only this component's prior query evidence before attempting it.
+        io.observe_readback(target, Observation::Unknown);
+        let result: Result<ConfigurationReadback> = async {
+            let mut observed = ConfigurationReadback::default();
+            match *target {
+                ReadTarget::Brightness {} => {
+                    observed.device.brightness_percent = Some(brightness(io).await?)
+                }
+                ReadTarget::Key { mode, index } => {
+                    let response = io.query(&frame(0x87, &[mode, index])).await?;
+                    let mut actual = key(&response, mode, index)?;
+                    if index == 0 {
+                        match io.read_voice_route(mode).await {
+                            Ok(Some(route)) => {
+                                actual.voice_route = Some(route.serialized().to_vec());
+                                if actual.read_status == Some(0) {
+                                    route.apply(&mut actual)?;
+                                }
+                            }
+                            Ok(None) => {
+                                actual.legacy_voice_state = io.read_legacy_voice_state().await?;
+                            }
+                            Err(Error("CAPABILITY_UNVERIFIED")) => actual.action = None,
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    observed.modes.push(ReadbackMode {
+                        mode,
+                        keys: vec![actual],
+                        lights: vec![],
+                    });
+                }
+                ReadTarget::Lights { mode } => observed.modes.push(ReadbackMode {
+                    mode,
+                    keys: vec![],
+                    lights: lights(io, mode).await?,
+                }),
+            }
+            Ok(observed)
+        }
+        .await;
+        match result {
+            Ok(observed) => {
+                io.observe_readback(target, Observation::Supported);
+                crate::configuration::ReadSelection(vec![target.clone()])
+                    .merge(&mut read, observed);
+            }
+            Err(Error("UNSUPPORTED_CONFIGURATION")) => {
+                // A valid legacy ACK proves no readback for this target. Other
+                // components can still be read; timeout/malformed frames cannot.
+                io.observe_readback(target, Observation::Unsupported);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if read.device.brightness_percent.is_none() && read.modes.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(read))
+    }
+}
+pub(super) async fn read_selected_bounded(
+    io: &mut impl CommandTransport,
+    selection: &crate::configuration::ReadSelection,
+    deadline: std::time::Duration,
+) -> Result<Option<ConfigurationReadback>> {
+    tokio::time::timeout(deadline, read_selected(io, selection))
+        .await
+        .unwrap_or(Err(Error("DEVICE_TIMEOUT")))
+}
 pub(super) async fn read_bounded(
     io: &mut impl CommandTransport,
     deadline: std::time::Duration,
 ) -> Result<Option<ConfigurationReadback>> {
-    tokio::time::timeout(deadline, read(io))
-        .await
-        .unwrap_or(Err(Error("DEVICE_TIMEOUT")))
+    read_selected_bounded(io, &crate::configuration::ReadSelection::all(), deadline).await
 }
-
+#[cfg(test)]
 pub(super) async fn read(io: &mut impl CommandTransport) -> Result<Option<ConfigurationReadback>> {
-    let identity = io.query(&frame(0x9f, &[])).await?;
-    if !valid_frame(&identity) || identity[2] != 0x9f || identity.get(3) != Some(&0) {
-        return Err(invalid());
-    }
-    if identity != frame(0x9f, &[&[0][..], super::oled::CATALOG].concat()) {
-        return Ok(None);
-    }
-    // The device worker serializes reads and writes. Collect each field once;
-    // firmware has no revision token, so this is not an atomic device snapshot.
-    Ok(Some(collect(io).await?))
+    read_selected(io, &crate::configuration::ReadSelection::all()).await
 }
 
 fn action(bytes: &[u8]) -> Result<Action> {
@@ -199,4 +261,20 @@ fn action(bytes: &[u8]) -> Result<Action> {
         }
         _ => Err(unsupported()),
     }
+}
+
+/// Legacy global Voice ownership is separate from all four ordinary bindings.
+pub(super) async fn legacy_voice_state(io: &mut impl CommandTransport) -> Result<Option<u8>> {
+    let response = io.query(&frame(0x96, &[])).await?;
+    if response == frame(0x96, &[0]) || response == frame(0x96, &[1]) {
+        return Ok(None);
+    }
+    if !valid_frame(&response)
+        || response.len() != 7
+        || response[2..4] != [0x96, 0]
+        || response[4] > 4
+    {
+        return Err(invalid());
+    }
+    Ok(Some(response[4]))
 }

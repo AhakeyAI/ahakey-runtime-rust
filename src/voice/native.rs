@@ -29,7 +29,7 @@ pub async fn run(runtime: Arc<Runtime>, executable: PathBuf) {
                 }
                 line = output.next_line() => {
                     let Some(line) = line? else { break; };
-                    if line.len() > 131_072 {
+                    if line.len() > 262_144 {
                         return Err(std::io::Error::other("Oversized voice event"));
                     }
                     let event = serde_json::from_str(&line).map_err(std::io::Error::other)?;

@@ -34,20 +34,37 @@ impl Resources {
                 return Err(Error("RESOURCE_HASH_MISMATCH"));
             }
             let asset = codec::decode(&source)?;
-            let path = directory.join(format!("{}.rgb565", asset.info.resource_id));
-            if !path.exists() {
-                let total = std::fs::read_dir(&directory)?.try_fold(
-                    0u64,
-                    |sum, entry| -> std::io::Result<_> {
-                        Ok(sum.saturating_add(entry?.metadata()?.len()))
-                    },
-                )?;
-                if total + asset.bytes.len() as u64 > MAX_STORE_BYTES {
-                    return Err(Error("RESOURCE_STORE_FULL"));
-                }
-                crate::storage::atomic_write(&path, &asset.bytes)?;
+            persist(&directory, asset)
+        })
+        .await
+        .map_err(|_| Error("RESOURCE_ERROR"))?
+    }
+    /// Evenly sample frames while retaining the first/last frame and exact pixel slots.
+    pub async fn limit_frames(&self, id: &str, max_frames: u16) -> Result<Resource> {
+        if !(1..=12).contains(&max_frames) {
+            return Err(Error("INVALID_PARAMS"));
+        }
+        let asset = self.load(id).await?;
+        if asset.info.frame_count <= max_frames {
+            return Ok(asset.info);
+        }
+        let _writing = self.writing.lock().await;
+        let directory = self.directory.clone();
+        tokio::task::spawn_blocking(move || {
+            let count = max_frames as usize;
+            let source = asset.info.frame_count as usize;
+            let mut bytes = Vec::with_capacity(count * FRAME_BYTES);
+            for index in 0..count {
+                let original = if count == 1 {
+                    0
+                } else {
+                    index * (source - 1) / (count - 1)
+                };
+                bytes.extend_from_slice(
+                    &asset.bytes[original * FRAME_BYTES..(original + 1) * FRAME_BYTES],
+                );
             }
-            Ok(asset.info)
+            persist(&directory, codec::prepared(bytes)?)
         })
         .await
         .map_err(|_| Error("RESOURCE_ERROR"))?
@@ -71,5 +88,71 @@ impl Resources {
         })
         .await
         .map_err(|_| Error("RESOURCE_ERROR"))?
+    }
+}
+
+fn persist(directory: &std::path::Path, asset: Prepared) -> Result<Resource> {
+    let path = directory.join(format!("{}.rgb565", asset.info.resource_id));
+    if !path.exists() {
+        let total = std::fs::read_dir(directory)?
+            .try_fold(0u64, |sum, entry| -> std::io::Result<_> {
+                Ok(sum.saturating_add(entry?.metadata()?.len()))
+            })?;
+        if total + asset.bytes.len() as u64 > MAX_STORE_BYTES {
+            return Err(Error("RESOURCE_STORE_FULL"));
+        }
+        crate::storage::atomic_write(&path, &asset.bytes)?;
+    }
+    Ok(asset.info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn derives_default_frames_without_mutating_source_or_pixel_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let resources = Resources::new(dir.path().to_owned()).unwrap();
+        let bytes: Vec<u8> = (0..12u8)
+            .flat_map(|index| vec![index; FRAME_BYTES])
+            .collect();
+        let source = persist(dir.path(), codec::prepared(bytes.clone()).unwrap()).unwrap();
+        let derived = resources
+            .limit_frames(&source.resource_id, 8)
+            .await
+            .unwrap();
+        assert_ne!(derived.resource_id, source.resource_id);
+        let frames = resources.load(&derived.resource_id).await.unwrap();
+        for (frame, expected) in frames
+            .bytes
+            .as_chunks::<FRAME_BYTES>()
+            .0
+            .iter()
+            .zip([0, 1, 3, 4, 6, 7, 9, 11])
+        {
+            assert!(frame.iter().all(|byte| *byte == expected));
+        }
+        assert_eq!(
+            resources.load(&source.resource_id).await.unwrap().bytes,
+            bytes
+        );
+        assert_eq!(
+            resources
+                .limit_frames(&derived.resource_id, 8)
+                .await
+                .unwrap()
+                .resource_id,
+            derived.resource_id
+        );
+        for count in [0, 13] {
+            assert_eq!(
+                resources
+                    .limit_frames(&source.resource_id, count)
+                    .await
+                    .unwrap_err()
+                    .0,
+                "INVALID_PARAMS"
+            );
+        }
     }
 }

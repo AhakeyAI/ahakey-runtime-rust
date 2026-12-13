@@ -26,3 +26,28 @@
 包含此类任务的新 journal 需要支持 `configuration.patch` 的 Runtime 读取；旧程序不能识别新增请求类型。替换开发 Runtime 前应保留原 journal，不把旧程序启动失败当作可清空记录的理由。
 
 权威实现：`src/configuration/patch.rs`、`src/ahakey/x1/commands.rs`。schema：`contracts/runtime-v1/schema.json#/$defs/ConfigurationPatch`。回归测试：`tests/runtime/patch.rs`。
+
+## Brightness editor (`brightness.edit`)
+
+Studio uses a scoped brightness proposal with the existing operation identity,
+`deviceId`, `baseToken`, and `brightnessPercent`, plus a required
+`brightnessBaseline`. An observed baseline is `{ "kind": "observed", "value": 75 }`;
+`{ "kind": "unverified" }` represents the user's explicit legacy overwrite
+confirmation. This editor method requires brightness and rejects description
+changes. Existing `configuration.patch` callers keep their previous contract.
+
+The observed value freezes when editing starts and survives cache refreshes and
+restarts. Before sending commands, Runtime reads the device and compares it to
+that value. A conflict completes with no writes and carries
+`brightnessConflict: { "current": 42 }`. Adopting that value is a local draft
+operation. A reviewed overwrite is a new proposal with 42 as its baseline and is
+checked again; there is no force flag. An unverified proposal against a readable
+device returns its current value for review instead of overwriting it.
+
+The write only sends brightness and save commands. Success may be ACK-only for
+legacy firmware. Studio clears only matching submitted draft revisions after
+`configurationProgress.saveAcknowledged` and complete post-save verification
+(`fieldsVerified == fieldsTotal`, one brightness field). ACK-only, mismatched
+readback and unknown outcomes retain the draft. A read/modify/result inspector
+provides Continue editing / Finish editing, while switching components or modes
+preserves the local draft.

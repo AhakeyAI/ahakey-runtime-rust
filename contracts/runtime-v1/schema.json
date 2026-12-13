@@ -87,7 +87,50 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Current confirmed binding action, not physical direction. Missing binding evidence remains null."
+        },
+        "leverPosition": {
+          "description": "Physical position: 0 upper, 1 lower; independent of the assigned action.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "information": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "capabilities": {
+              "type": "object",
+              "properties": {
+                "fields": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "enum": [
+                      "unknown",
+                      "supported",
+                      "unsupported"
+                    ]
+                  }
+                },
+                "consumerRoutes": {
+                  "enum": [
+                    "unknown",
+                    "supported",
+                    "unsupported"
+                  ],
+                  "description": "Supported only after current-connection K1 capability and typed route readback succeed. Older runtimes omit this field."
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
         }
       },
       "required": [
@@ -143,6 +186,33 @@
         },
         "configurationProgress": {
           "$ref": "#/$defs/ConfigurationProgress"
+        },
+        "oledConflict": {
+          "type": "object",
+          "properties": {
+            "current": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/OledBaseline"
+              }
+            }
+          },
+          "required": [
+            "current"
+          ],
+          "additionalProperties": false
+        },
+        "oledReceipts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OledReceipt"
+          }
+        },
+        "voiceConflict": {
+          "$ref": "#/$defs/VoiceRouteConflict"
+        },
+        "voiceInitialization": {
+          "$ref": "#/$defs/VoiceInitializationStatus"
         }
       },
       "required": [
@@ -173,6 +243,15 @@
           "items": {
             "$ref": "#/$defs/Operation"
           }
+        },
+        "discovery": {
+          "$ref": "#/$defs/DeviceScan"
+        },
+        "voice": {
+          "$ref": "#/$defs/VoiceView"
+        },
+        "ahatype": {
+          "$ref": "#/$defs/AhaTypeView"
         }
       },
       "required": [
@@ -322,6 +401,25 @@
             "steps"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "consumer"
+            },
+            "usage": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1023
+            }
+          },
+          "required": [
+            "type",
+            "usage"
+          ],
+          "additionalProperties": false,
+          "description": "Consumer-page usage, only for Voice/index 0 on a currently verified K1 route connection; 207 is system dictation."
         }
       ]
     },
@@ -350,7 +448,35 @@
         "action",
         "description"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "properties": {
+                  "type": {
+                    "const": "consumer"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "role": {
+                "const": "voice"
+              }
+            }
+          }
+        }
+      ]
     },
     "LightMapping": {
       "type": "object",
@@ -481,6 +607,9 @@
         },
         "read": {
           "$ref": "#/$defs/ConfigurationRead"
+        },
+        "readback": {
+          "$ref": "#/$defs/ConfigurationReadback"
         }
       },
       "required": [
@@ -598,6 +727,9 @@
               "description"
             ]
           }
+        },
+        "brightnessBaseline": {
+          "$ref": "#/$defs/BrightnessBaseline"
         }
       },
       "required": [
@@ -626,6 +758,28 @@
             }
           }
         }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "brightnessBaseline"
+            ]
+          },
+          "then": {
+            "required": [
+              "brightnessPercent"
+            ],
+            "properties": {
+              "brightnessPercent": {
+                "type": "integer"
+              },
+              "descriptions": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
       ]
     },
     "ConfigurationRead": {
@@ -644,13 +798,23 @@
           "maximum": 3
         },
         "maxAttempts": {
-          "const": 3
+          "enum": [
+            1,
+            3
+          ]
         },
         "errorCode": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/ReadTarget"
         }
       },
       "required": [
@@ -694,6 +858,2168 @@
         "saveAcknowledged"
       ],
       "additionalProperties": true
+    },
+    "LeverPosition": {
+      "type": "object",
+      "properties": {
+        "bindType": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "action": {
+          "type": "array",
+          "maxItems": 52,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          }
+        }
+      },
+      "required": [
+        "bindType",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "LeverEdit": {
+      "type": "object",
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "connectionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "baseline": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/LeverPosition"
+          }
+        },
+        "positions": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/LeverPosition"
+          }
+        }
+      },
+      "required": [
+        "operationId",
+        "deviceId",
+        "connectionId",
+        "baseline",
+        "positions"
+      ],
+      "additionalProperties": false
+    },
+    "BrightnessBaseline": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "observed"
+            },
+            "value": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unverified"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "BrightnessEdit": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/ConfigurationPatch"
+        },
+        {
+          "required": [
+            "brightnessBaseline",
+            "brightnessPercent"
+          ],
+          "properties": {
+            "descriptions": {
+              "maxItems": 0
+            }
+          }
+        }
+      ]
+    },
+    "OledTarget": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "modeDefault"
+            },
+            "mode": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3
+            }
+          },
+          "required": [
+            "kind",
+            "mode"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "modeState"
+            },
+            "mode": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3
+            },
+            "state": {
+              "enum": [
+                "working",
+                "waiting",
+                "done"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "mode",
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "multiState"
+            },
+            "state": {
+              "enum": [
+                "working",
+                "waiting",
+                "done"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "state"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "OledEntry": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/OledTarget"
+        },
+        "valid": {
+          "type": "boolean"
+        },
+        "writeState": {
+          "enum": [
+            "empty",
+            "writing",
+            "valid",
+            "invalid"
+          ]
+        },
+        "frameCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 12
+        },
+        "byteLength": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "crc32": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "maxFrames": {
+          "enum": [
+            8,
+            12
+          ]
+        }
+      },
+      "required": [
+        "target",
+        "valid",
+        "writeState",
+        "frameCount",
+        "byteLength",
+        "crc32",
+        "maxFrames"
+      ],
+      "additionalProperties": false
+    },
+    "OledBaseline": {
+      "type": "object",
+      "properties": {
+        "profile": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "entry": {
+          "$ref": "#/$defs/OledEntry"
+        }
+      },
+      "required": [
+        "profile",
+        "entry"
+      ],
+      "additionalProperties": false
+    },
+    "OledEditItem": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/OledTarget"
+        },
+        "resourceId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "baseline": {
+          "$ref": "#/$defs/OledBaseline"
+        }
+      },
+      "required": [
+        "target",
+        "resourceId",
+        "baseline"
+      ],
+      "additionalProperties": false
+    },
+    "OledEdit": {
+      "type": "object",
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "baseToken": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/OledEditItem"
+          }
+        }
+      },
+      "required": [
+        "operationId",
+        "deviceId",
+        "baseToken",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "OledReceipt": {
+      "type": "object",
+      "properties": {
+        "resourceId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "baseline": {
+          "$ref": "#/$defs/OledBaseline"
+        }
+      },
+      "required": [
+        "resourceId",
+        "baseline"
+      ],
+      "additionalProperties": false
+    },
+    "ResourceLimitFrames": {
+      "type": "object",
+      "properties": {
+        "resourceId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "maxFrames": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12
+        }
+      },
+      "required": [
+        "resourceId",
+        "maxFrames"
+      ],
+      "additionalProperties": false
+    },
+    "DeviceScan": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "inactive",
+            "scanning",
+            "waiting",
+            "error"
+          ]
+        },
+        "lastScanAtMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Completion time of the latest attempt, including failures; not a device last-seen time."
+        },
+        "errorCode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "selectedDeviceId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional process-level CLI filter. It is not the Studio selection, HID selection or Hook binding."
+        }
+      },
+      "required": [
+        "status",
+        "lastScanAtMs",
+        "errorCode",
+        "selectedDeviceId"
+      ],
+      "additionalProperties": true
+    },
+    "DeviceScanParams": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false,
+      "description": "device.scan schedules discovery without changing connection intent or configuration of registered devices."
+    },
+    "ReadTarget": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "brightness"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "key"
+            },
+            "mode": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3
+            }
+          },
+          "required": [
+            "type",
+            "mode",
+            "index"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "lights"
+            },
+            "mode": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3
+            }
+          },
+          "required": [
+            "type",
+            "mode"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ComponentReadParams": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/ReadTarget"
+        }
+      },
+      "required": [
+        "deviceId",
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    "ReadbackDevice": {
+      "type": "object",
+      "properties": {
+        "brightnessPercent": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "taskLightMode": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "ReadbackKey": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string"
+        },
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Action"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rawBinding": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          }
+        },
+        "readStatus": {
+          "type": "integer"
+        },
+        "voiceRoute": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "minItems": 102,
+          "maxItems": 102,
+          "description": "Exact CRC-checked K1 record from this connection, retained for untouched-mode guards; absent when not read."
+        },
+        "legacyVoiceState": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        }
+      },
+      "required": [
+        "role",
+        "action",
+        "description"
+      ],
+      "additionalProperties": true
+    },
+    "ConfigurationReadback": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "$ref": "#/$defs/ReadbackDevice"
+        },
+        "modes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3
+              },
+              "keys": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ReadbackKey"
+                }
+              },
+              "lights": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "mode",
+              "keys",
+              "lights"
+            ],
+            "additionalProperties": true
+          }
+        }
+      },
+      "required": [
+        "device",
+        "modes"
+      ],
+      "additionalProperties": true
+    },
+    "VoiceTrigger": {
+      "type": "string",
+      "enum": [
+        "combined",
+        "hold",
+        "toggle"
+      ]
+    },
+    "VoicePreferences": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "inputDeviceId",
+        "trigger",
+        "locale",
+        "autoInsert",
+        "onDeviceOnly"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "inputDeviceId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "deviceId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 128,
+          "default": null
+        },
+        "trigger": {
+          "$ref": "#/$defs/VoiceTrigger"
+        },
+        "longPressThresholdMs": {
+          "type": "integer",
+          "minimum": 200,
+          "maximum": 2000,
+          "default": 500
+        },
+        "locale": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[a-zA-Z0-9-]+$"
+        },
+        "autoInsert": {
+          "type": "boolean"
+        },
+        "onDeviceOnly": {
+          "type": "boolean"
+        }
+      }
+    },
+    "VoiceRouteContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deviceId",
+        "connectionId",
+        "mode"
+      ],
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "connectionId": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        }
+      }
+    },
+    "VoiceView": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "available",
+        "status",
+        "preferences",
+        "sessionId",
+        "text",
+        "error",
+        "microphone",
+        "speech",
+        "accessibility",
+        "output"
+      ],
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string"
+        },
+        "preferences": {
+          "$ref": "#/$defs/VoicePreferences"
+        },
+        "sessionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "microphone": {
+          "type": "string"
+        },
+        "speech": {
+          "type": "string"
+        },
+        "accessibility": {
+          "type": "boolean"
+        },
+        "output": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supportedTriggers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VoiceTrigger"
+          },
+          "uniqueItems": true
+        },
+        "pressPending": {
+          "type": "boolean"
+        },
+        "gesture": {
+          "enum": [
+            "shortPress",
+            "longPress",
+            null
+          ]
+        },
+        "routeReady": {
+          "type": "boolean"
+        },
+        "routeContext": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoiceRouteContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "routes": {
+          "$ref": "#/$defs/VoiceRoutes"
+        },
+        "appliedRoute": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppliedVoiceRoute"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fnMapping": {
+          "type": "object",
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "inputDeviceId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "enum": [
+                "unavailable",
+                "pending",
+                "disabled",
+                "active",
+                "deviceUnavailable",
+                "conflict",
+                "readError",
+                "writeError",
+                "restoreError",
+                "storageError",
+                "timeout"
+              ]
+            }
+          },
+          "required": [
+            "requestId",
+            "inputDeviceId",
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        "deferredTranscripts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VoiceTranscriptSummary"
+          }
+        },
+        "requiresReview": {
+          "type": "boolean"
+        },
+        "capturePhase": {
+          "enum": [
+            "starting",
+            "recording",
+            "finalizing",
+            null
+          ]
+        },
+        "processingError": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supportsProcessedText": {
+          "type": "boolean"
+        }
+      }
+    },
+    "VoiceProcessingPolicy": {
+      "type": "object",
+      "properties": {
+        "shortPressAhaType": {
+          "type": "boolean"
+        },
+        "longPressAhaType": {
+          "type": "boolean"
+        },
+        "longPressThresholdMs": {
+          "type": "integer",
+          "minimum": 200,
+          "maximum": 2000
+        }
+      },
+      "required": [
+        "shortPressAhaType",
+        "longPressAhaType",
+        "longPressThresholdMs"
+      ],
+      "additionalProperties": false
+    },
+    "VoiceRouteSettings": {
+      "type": "object",
+      "properties": {
+        "preset": {
+          "enum": [
+            "systemDictation",
+            "appTranscription",
+            "fnGlobe",
+            "custom"
+          ]
+        },
+        "policy": {
+          "$ref": "#/$defs/VoiceProcessingPolicy"
+        }
+      },
+      "required": [
+        "preset",
+        "policy"
+      ],
+      "additionalProperties": false
+    },
+    "AppliedVoiceRoute": {
+      "type": "object",
+      "properties": {
+        "settings": {
+          "$ref": "#/$defs/VoiceRouteSettings"
+        },
+        "action": {
+          "$ref": "#/$defs/Action"
+        }
+      },
+      "required": [
+        "settings",
+        "action"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "settings": {
+                "properties": {
+                  "preset": {
+                    "const": "systemDictation"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "const": {
+                  "type": "consumer",
+                  "usage": 207
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "settings": {
+                "properties": {
+                  "preset": {
+                    "const": "appTranscription"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "const": {
+                  "type": "shortcut",
+                  "modifiers": [],
+                  "keyCode": 109
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "settings": {
+                "properties": {
+                  "preset": {
+                    "const": "fnGlobe"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "const": {
+                  "type": "shortcut",
+                  "modifiers": [],
+                  "keyCode": 110
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "VoiceRouteEdit": {
+      "type": "object",
+      "properties": {
+        "baseline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppliedVoiceRoute"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "settings": {
+          "$ref": "#/$defs/VoiceRouteSettings"
+        }
+      },
+      "required": [
+        "settings"
+      ],
+      "additionalProperties": false
+    },
+    "VoiceRouteConflict": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "current": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppliedVoiceRoute"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "current"
+      ],
+      "additionalProperties": false
+    },
+    "VoiceRoutes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "propertyNames": {
+          "pattern": "^[0-3]$"
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/AppliedVoiceRoute"
+        }
+      }
+    },
+    "KeyBaseline": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "unverified"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "observed"
+            },
+            "action": {
+              "$ref": "#/$defs/Action"
+            },
+            "description": {
+              "type": "string",
+              "maxLength": 20,
+              "pattern": "^(?:[\\x20-\\x7e]*[\\x21-\\x7e])?$"
+            }
+          },
+          "required": [
+            "kind",
+            "action",
+            "description"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "KeyBinding": {
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "action": {
+          "$ref": "#/$defs/Action"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^(?:[\\x20-\\x7e]*[\\x21-\\x7e])?$"
+        },
+        "baseline": {
+          "$ref": "#/$defs/KeyBaseline"
+        }
+      },
+      "required": [
+        "index",
+        "action"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "properties": {
+                  "type": {
+                    "const": "consumer"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "index": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "baseline"
+            ],
+            "properties": {
+              "baseline": {
+                "required": [
+                  "action"
+                ],
+                "properties": {
+                  "action": {
+                    "properties": {
+                      "type": {
+                        "const": "consumer"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "index": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "baseline"
+            ]
+          },
+          "then": {
+            "required": [
+              "description"
+            ]
+          }
+        }
+      ]
+    },
+    "KeymapApply": {
+      "type": "object",
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "baseToken": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "mode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "keys": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/KeyBinding"
+          }
+        },
+        "voice": {
+          "$ref": "#/$defs/VoiceRouteEdit"
+        }
+      },
+      "required": [
+        "operationId",
+        "deviceId",
+        "baseToken",
+        "mode",
+        "keys"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "voice"
+            ]
+          },
+          "then": {
+            "properties": {
+              "keys": {
+                "maxItems": 1,
+                "items": {
+                  "required": [
+                    "description",
+                    "baseline"
+                  ],
+                  "properties": {
+                    "index": {
+                      "const": 0
+                    },
+                    "baseline": {
+                      "properties": {
+                        "kind": {
+                          "const": "observed"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "voice"
+            ],
+            "properties": {
+              "voice": {
+                "properties": {
+                  "settings": {
+                    "properties": {
+                      "preset": {
+                        "const": "systemDictation"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "keys": {
+                "items": {
+                  "properties": {
+                    "action": {
+                      "const": {
+                        "type": "consumer",
+                        "usage": 207
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "voice"
+            ],
+            "properties": {
+              "voice": {
+                "properties": {
+                  "settings": {
+                    "properties": {
+                      "preset": {
+                        "const": "appTranscription"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "keys": {
+                "items": {
+                  "properties": {
+                    "action": {
+                      "const": {
+                        "type": "shortcut",
+                        "modifiers": [],
+                        "keyCode": 109
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "voice"
+            ],
+            "properties": {
+              "voice": {
+                "properties": {
+                  "settings": {
+                    "properties": {
+                      "preset": {
+                        "const": "fnGlobe"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "keys": {
+                "items": {
+                  "properties": {
+                    "action": {
+                      "const": {
+                        "type": "shortcut",
+                        "modifiers": [],
+                        "keyCode": 110
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "keys": {
+                "contains": {
+                  "required": [
+                    "baseline"
+                  ]
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "keys": {
+                "maxItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "KeymapEdit": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/KeymapApply"
+        },
+        {
+          "properties": {
+            "keys": {
+              "maxItems": 1,
+              "items": {
+                "required": [
+                  "description",
+                  "baseline"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "VoiceTranscriptSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "requiresReview": {
+          "type": "boolean"
+        },
+        "preview": {
+          "type": "string",
+          "maxLength": 160
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "requiresReview",
+        "preview"
+      ]
+    },
+    "VoiceTranscript": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "requiresReview": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        },
+        "previousText": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "requiresReview",
+        "text",
+        "previousText"
+      ]
+    },
+    "VoiceTranscriptRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "read"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "edit"
+            },
+            "id": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 16384
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "revision",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "copy"
+            },
+            "id": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "confirmedReview": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "revision"
+          ]
+        }
+      ]
+    },
+    "AhaTypeProfile": {
+      "type": "object",
+      "properties": {
+        "phone": {
+          "type": "string"
+        },
+        "validUntil": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "usedDaily": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limitDaily": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "usedWeekly": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limitWeekly": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "usedMonthly": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limitMonthly": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rechargePricesFen": {
+          "type": "object",
+          "properties": {
+            "monthly": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "quarterly": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "yearly": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "phone",
+        "validUntil",
+        "usedDaily",
+        "limitDaily",
+        "usedWeekly",
+        "limitWeekly",
+        "usedMonthly",
+        "limitMonthly"
+      ],
+      "additionalProperties": false
+    },
+    "AhaTypeView": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "loggedIn": {
+          "type": "boolean"
+        },
+        "busy": {
+          "type": "boolean"
+        },
+        "profile": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AhaTypeProfile"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "membership": {
+          "enum": [
+            "valid",
+            "expired",
+            "unknown",
+            "unreadable"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "loginPhone": {
+          "type": "string"
+        },
+        "order": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AhaTypeOrder"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "notice": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "revision",
+        "enabled",
+        "loggedIn",
+        "busy",
+        "profile",
+        "membership",
+        "error"
+      ],
+      "additionalProperties": false
+    },
+    "AhaTypeRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "enum": [
+                "login",
+                "register"
+              ]
+            },
+            "phone": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "password": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          },
+          "required": [
+            "action",
+            "phone",
+            "password"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "enum": [
+                "logout",
+                "refresh",
+                "switchAccount",
+                "refreshOrder",
+                "closeOrder"
+              ]
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "setEnabled"
+            },
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "action",
+            "enabled"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "redeemCoupon"
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "action",
+            "code"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "createOrder"
+            },
+            "plan": {
+              "enum": [
+                "monthly",
+                "quarterly",
+                "yearly"
+              ]
+            }
+          },
+          "required": [
+            "action",
+            "plan"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AhaTypeOrder": {
+      "type": "object",
+      "properties": {
+        "plan": {
+          "enum": [
+            "monthly",
+            "quarterly",
+            "yearly"
+          ]
+        },
+        "amountFen": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "outTradeNo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "paymentUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "qrSvg": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "paid",
+            "failed"
+          ]
+        },
+        "polling": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "plan",
+        "amountFen",
+        "outTradeNo",
+        "paymentUrl",
+        "qrSvg",
+        "status",
+        "polling"
+      ],
+      "additionalProperties": false
+    },
+    "VoiceSetupMode": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "route": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppliedVoiceRoute"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "saved": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppliedVoiceRoute"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "legacyVoiceState": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 4
+        }
+      },
+      "required": [
+        "mode",
+        "route",
+        "saved",
+        "legacyVoiceState"
+      ],
+      "additionalProperties": false
+    },
+    "VoiceSetupPreview": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "connectionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "baseToken": {
+          "type": "string",
+          "minLength": 1
+        },
+        "modes": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/VoiceSetupMode"
+          }
+        }
+      },
+      "required": [
+        "deviceId",
+        "connectionId",
+        "baseToken",
+        "modes"
+      ],
+      "additionalProperties": false
+    },
+    "VoiceSetupRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "prepare"
+            },
+            "deviceId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "action",
+            "deviceId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "apply"
+            },
+            "baseline": {
+              "$ref": "#/$defs/VoiceSetupPreview"
+            }
+          },
+          "required": [
+            "action",
+            "baseline"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "activate"
+            },
+            "baseline": {
+              "$ref": "#/$defs/VoiceSetupPreview"
+            },
+            "inputDeviceId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "autoInsert": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "action",
+            "baseline",
+            "inputDeviceId",
+            "autoInsert"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "VoiceInitializationMode": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "action": {
+          "$ref": "#/$defs/Action"
+        },
+        "record": {
+          "type": "array",
+          "minItems": 102,
+          "maxItems": 102,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          }
+        }
+      },
+      "required": [
+        "mode",
+        "action",
+        "record"
+      ],
+      "additionalProperties": false
+    },
+    "VoiceInitializationPreparation": {
+      "type": "object",
+      "properties": {
+        "restore": {
+          "type": "object",
+          "properties": {
+            "handled": {
+              "const": false
+            },
+            "state": {
+              "const": "storageUnavailable"
+            },
+            "attempt": {
+              "const": 0
+            }
+          },
+          "required": [
+            "handled",
+            "state",
+            "attempt"
+          ],
+          "additionalProperties": false
+        },
+        "voiceState": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "modes": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/VoiceInitializationMode"
+          }
+        }
+      },
+      "required": [
+        "restore",
+        "voiceState",
+        "modes"
+      ],
+      "additionalProperties": false
+    },
+    "VoiceInitializationPreview": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "connectionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "baseline": {
+          "$ref": "#/$defs/VoiceInitializationPreparation"
+        }
+      },
+      "required": [
+        "deviceId",
+        "connectionId",
+        "baseline"
+      ],
+      "additionalProperties": false
+    },
+    "VoiceInitializationEdit": {
+      "type": "object",
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "connectionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "baseline": {
+          "$ref": "#/$defs/VoiceInitializationPreparation"
+        },
+        "confirmed": {
+          "const": true
+        }
+      },
+      "required": [
+        "operationId",
+        "deviceId",
+        "connectionId",
+        "baseline",
+        "confirmed"
+      ],
+      "additionalProperties": false
+    },
+    "VoiceInitializationRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "prepare"
+            },
+            "deviceId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "action",
+            "deviceId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "initialize"
+            },
+            "request": {
+              "$ref": "#/$defs/VoiceInitializationEdit"
+            }
+          },
+          "required": [
+            "action",
+            "request"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "verify"
+            },
+            "operationId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "connectionId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "action",
+            "operationId",
+            "connectionId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "VoiceInitializationStatus": {
+      "type": "object",
+      "properties": {
+        "modes": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/VoiceInitializationMode"
+          }
+        },
+        "verifiedConnectionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recovered": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "modes",
+        "verifiedConnectionId",
+        "recovered"
+      ],
+      "additionalProperties": false
     }
   }
 }

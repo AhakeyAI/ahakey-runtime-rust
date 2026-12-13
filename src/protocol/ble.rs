@@ -1,3 +1,4 @@
+//! Continuous discovery is independent of each device's serialized connection worker.
 use crate::{
     ahakey::{device::AhaKey, x1::ModelX1},
     configuration::Configuration,
@@ -11,99 +12,188 @@ use btleplug::{
     },
     platform::{Adapter, Manager},
 };
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
-/// The first frontend handles one device. Selection stays fixed for the process lifetime.
+#[async_trait::async_trait]
+trait Scanner: Send {
+    async fn scan(&mut self) -> Result<Vec<AhaKey>>;
+    async fn stop_scan(&mut self);
+}
+#[derive(Default)]
+struct BluetoothScanner {
+    adapters: Option<Vec<Adapter>>,
+}
+
 pub async fn discover(
     runtime: Arc<Runtime>,
     selected: Option<String>,
     initialize: Option<Configuration>,
 ) {
-    // CoreBluetooth owns a native event thread per adapter. Keep one set for
-    // this discovery session instead of allocating another on every retry.
-    let mut adapters = None;
+    run(
+        runtime,
+        BluetoothScanner::default(),
+        selected,
+        initialize,
+        Duration::from_secs(10),
+        Duration::from_secs(12),
+    )
+    .await;
+}
+async fn run<S: Scanner>(
+    runtime: Arc<Runtime>,
+    mut scanner: S,
+    selected: Option<String>,
+    mut initialize: Option<Configuration>,
+    interval: Duration,
+    deadline: Duration,
+) {
+    let mut registered = HashSet::new();
     loop {
-        crate::debug::event(
-            "ble.discovery",
-            || serde_json::json!({"selectedDevice":selected}),
-        );
-        match find_x1(&mut adapters, selected.as_deref()).await {
-            Ok(Some(device)) => {
-                if let Err(error) = runtime.register(device, initialize, false).await {
-                    eprintln!("Device registration: {error}");
-                }
-                return;
-            }
-            Ok(None) => crate::debug::event("ble.notFound", || serde_json::json!({})),
-            Err(error) => eprintln!("Bluetooth discovery: {error}"),
+        if runtime.discovery_stopping().await {
+            break;
         }
-        tokio::time::sleep(Duration::from_secs(10)).await;
+        runtime
+            .publish_scan("scanning", None, selected.as_deref())
+            .await;
+        let mut scan_again = false;
+        let result = {
+            let attempt = tokio::time::timeout(deadline, scanner.scan());
+            tokio::pin!(attempt);
+            loop {
+                tokio::select! {
+                    result = &mut attempt => break result.unwrap_or(Err(Error("BLUETOOTH_SCAN_TIMEOUT"))),
+                    _ = runtime.wait_for_scan() => {
+                        if runtime.discovery_stopping().await { break Err(Error("RUNTIME_STOPPING")); }
+                        scan_again = true;
+                    }
+                }
+            }
+        };
+        // Finish even after cancellation of an unanswered platform request.
+        let _ = tokio::time::timeout(Duration::from_secs(3), scanner.stop_scan()).await;
+        if runtime.discovery_stopping().await {
+            break;
+        }
+        match result {
+            Ok(mut devices) => {
+                devices.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+                for device in devices {
+                    let id = device.device_id.clone();
+                    if registered.contains(&id)
+                        || selected.as_ref().is_some_and(|wanted| wanted != &id)
+                    {
+                        continue;
+                    }
+                    match runtime.register(device, initialize.clone(), false).await {
+                        Ok(()) => {
+                            registered.insert(id);
+                            initialize = None;
+                        }
+                        Err(error) if error.0 == "DEVICE_ALREADY_REGISTERED" => {
+                            registered.insert(id);
+                        }
+                        Err(error) if error.0 == "RUNTIME_STOPPING" => return,
+                        Err(error) => eprintln!("Device registration: {error}"),
+                    }
+                }
+                runtime
+                    .publish_scan("waiting", None, selected.as_deref())
+                    .await;
+            }
+            Err(error) => {
+                crate::debug::event(
+                    "ble.discoveryFailed",
+                    || serde_json::json!({"code":error.0}),
+                );
+                runtime
+                    .publish_scan("error", Some(error.0), selected.as_deref())
+                    .await;
+            }
+        }
+        if !scan_again {
+            tokio::select! { _ = tokio::time::sleep(interval) => {}, _ = runtime.wait_for_scan() => {} }
+        }
     }
 }
-async fn find_x1(
-    adapters: &mut Option<Vec<Adapter>>,
-    selected: Option<&str>,
-) -> Result<Option<AhaKey>> {
-    if adapters.is_none() {
-        let manager = Manager::new()
-            .await
-            .map_err(|_| Error("BLUETOOTH_UNAVAILABLE"))?;
-        let available = manager
-            .adapters()
-            .await
-            .map_err(|_| Error("BLUETOOTH_UNAVAILABLE"))?;
-        if available.is_empty() {
-            return Ok(None);
-        }
-        *adapters = Some(available);
-    }
-    for adapter in adapters.as_ref().expect("adapters initialized above") {
-        let mut devices = adapter
-            .retrieve_peripherals(RetrievePeripheralsOptions {
-                identifiers: None,
-                services: Some(vec![uuid_from_u16(0x7340)]),
-            })
-            .await
-            .unwrap_or_default();
-        // Also discover advertising peripherals; retrieve alone misses these on macOS.
-        if adapter
-            .start_scan(ScanFilter {
-                services: vec![uuid_from_u16(0x7340)],
-            })
-            .await
-            .is_ok()
-        {
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            let found = adapter.peripherals().await;
-            let _ = adapter.stop_scan().await;
-            devices.extend(found.map_err(|_| Error("BLUETOOTH_UNAVAILABLE"))?);
-        }
-        devices.sort_by_key(|p| p.id().to_string());
-        for peripheral in devices {
-            let id = format!("x1-{}", peripheral.id());
-            if selected.is_some_and(|wanted| wanted != id) {
-                continue;
-            }
-            let properties = peripheral
-                .properties()
+
+#[async_trait::async_trait]
+impl Scanner for BluetoothScanner {
+    async fn scan(&mut self) -> Result<Vec<AhaKey>> {
+        // CoreBluetooth owns a native event thread per adapter. Keep its handles
+        // across cycles instead of creating a new manager for every scan.
+        if self.adapters.is_none() {
+            let manager = Manager::new()
                 .await
                 .map_err(|_| Error("BLUETOOTH_UNAVAILABLE"))?;
-            let Some(properties) = properties else {
+            let adapters = manager
+                .adapters()
+                .await
+                .map_err(|_| Error("BLUETOOTH_UNAVAILABLE"))?;
+            if adapters.is_empty() {
+                return Err(Error("BLUETOOTH_UNAVAILABLE"));
+            }
+            self.adapters = Some(adapters);
+        }
+        let adapters = self.adapters.as_ref().unwrap();
+        let mut candidates = Vec::new();
+        let mut scanning = false;
+        for adapter in adapters {
+            if let Ok(devices) = adapter
+                .retrieve_peripherals(RetrievePeripheralsOptions {
+                    identifiers: None,
+                    services: Some(vec![uuid_from_u16(0x7340)]),
+                })
+                .await
+            {
+                candidates.extend(devices.into_iter().map(|p| (p, adapter.clone())));
+            }
+            scanning |= adapter
+                .start_scan(ScanFilter {
+                    services: vec![uuid_from_u16(0x7340)],
+                })
+                .await
+                .is_ok();
+        }
+        if scanning {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        for adapter in adapters {
+            if let Ok(devices) = adapter.peripherals().await {
+                candidates.extend(devices.into_iter().map(|p| (p, adapter.clone())));
+            }
+        }
+        if !scanning && candidates.is_empty() {
+            return Err(Error("BLUETOOTH_UNAVAILABLE"));
+        }
+        let mut found = Vec::new();
+        let mut seen = HashSet::new();
+        for (peripheral, adapter) in candidates {
+            let id = format!("x1-{}", peripheral.id());
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let Ok(Some(properties)) = peripheral.properties().await else {
                 continue;
             };
             let name = properties.local_name.unwrap_or_default();
             let lower = name.to_lowercase();
-            // This service/name profile comes from the existing X1 owner. New models need a new matcher.
             if !lower.starts_with("ahakey") && !lower.starts_with("vibe code") {
                 continue;
             }
-            eprintln!("Found X1: {id} ({name})");
-            return Ok(Some(AhaKey {
+            found.push(AhaKey {
                 device_id: id,
                 name,
-                hardware: Box::new(ModelX1::new(peripheral, adapter.clone())),
-            }));
+                hardware: Box::new(ModelX1::new(peripheral, adapter)),
+            });
+        }
+        Ok(found)
+    }
+    async fn stop_scan(&mut self) {
+        for adapter in self.adapters.as_deref().unwrap_or_default() {
+            let _ = adapter.stop_scan().await;
         }
     }
-    Ok(None)
 }
+
+#[cfg(test)]
+mod tests;

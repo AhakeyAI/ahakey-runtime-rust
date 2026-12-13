@@ -24,6 +24,8 @@ impl Runtime {
         let mut status_poll = tokio::time::interval(Duration::from_millis(100));
         status_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         status_poll.reset();
+        let mut information_poll = tokio::time::interval(Duration::from_secs(3));
+        information_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut retry = tokio::time::interval(Duration::from_secs(3));
         retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut connected = false;
@@ -41,7 +43,7 @@ impl Runtime {
                 biased;
                 event = hardware.next_event(), if connected => {
                     match event {
-                        Ok(status) => self.publish_hardware(&id, &status).await,
+                        Ok(status) => self.publish_hardware(&id, &status, hardware.information()).await,
                         Err(error) => {
                             eprintln!("Device {id}: {error}");
                             let _ = hardware.disconnect().await;
@@ -64,7 +66,7 @@ impl Runtime {
                     // This worker owns the transport, so an arriving user job
                     // queues behind the query. Do not clear that job's busy flag.
                     match hardware.refresh().await {
-                        Ok(status) => self.publish_hardware(&id, &status).await,
+                        Ok(status) => self.publish_hardware(&id, &status, hardware.information()).await,
                         Err(error) => {
                             eprintln!("Device {id}: {error}");
                             let _ = hardware.disconnect().await;
@@ -74,13 +76,76 @@ impl Runtime {
                     }
                     continue;
                 },
+                _ = information_poll.tick(), if connected && !simulated => {
+                    hardware.refresh_information().await;
+                    self.publish_information(&id, hardware.information()).await;
+                    continue;
+                },
             };
             match job {
                 Some(Job::Shutdown) => break,
-                Some(Job::RefreshHardware(reply)) => {
-                    let result = hardware.refresh().await;
-                    if let Ok(status) = &result {
-                        self.publish_hardware(&id, status).await;
+                Some(Job::ReadVoiceHandoff {
+                    connection_id,
+                    reply,
+                }) => {
+                    let result = self
+                        .read_handoff_on_worker(&id, &connection_id, hardware.as_mut())
+                        .await;
+                    connected =
+                        self.state.lock().await.devices[&id].device.connection_state == "ready";
+                    let _ = reply.send(result);
+                    continue;
+                }
+                Some(Job::VerifyVoiceHandoff {
+                    operation_id,
+                    connection_id,
+                    reply,
+                }) => {
+                    let result = self
+                        .verify_handoff_on_worker(&operation_id, &connection_id, hardware.as_mut())
+                        .await;
+                    connected =
+                        self.state.lock().await.devices[&id].device.connection_state == "ready";
+                    let _ = reply.send(result);
+                    continue;
+                }
+                Some(Job::ReadVoiceInitialization {
+                    connection_id,
+                    reply,
+                }) => {
+                    let result = self
+                        .read_initialization_on_worker(&id, &connection_id, hardware.as_mut())
+                        .await;
+                    connected =
+                        self.state.lock().await.devices[&id].device.connection_state == "ready";
+                    let _ = reply.send(result);
+                    continue;
+                }
+                Some(Job::VerifyVoiceInitialization {
+                    operation_id,
+                    connection_id,
+                    reply,
+                }) => {
+                    let result = self
+                        .verify_initialization_on_worker(
+                            &operation_id,
+                            &connection_id,
+                            hardware.as_mut(),
+                        )
+                        .await;
+                    connected =
+                        self.state.lock().await.devices[&id].device.connection_state == "ready";
+                    let _ = reply.send(result);
+                    continue;
+                }
+                Some(Job::ReadLever(reply)) => {
+                    let result =
+                        tokio::time::timeout(Duration::from_secs(3), hardware.refresh_lever())
+                            .await
+                            .unwrap_or(Err(Error("DEVICE_TIMEOUT")));
+                    if let Ok(reading) = &result {
+                        self.publish_hardware(&id, &reading.hardware, hardware.information())
+                            .await;
                     } else {
                         let _ = hardware.disconnect().await;
                         connected = false;
@@ -92,7 +157,7 @@ impl Runtime {
                 }
                 Some(Job::Apply(request)) => {
                     self.execute_apply(hardware.as_mut(), &request).await;
-                    if matches!(request, Mutation::Oled(_)) {
+                    if matches!(request, Mutation::Oled(_) | Mutation::OledEdit(_)) {
                         recover_oled = self.state.lock().await.journal.operations
                             [request.operation_id()]
                         .needs_oled_recovery();
@@ -117,8 +182,18 @@ impl Runtime {
                         self.state.lock().await.devices[&id].device.connection_state == "ready";
                     continue;
                 }
-                Some(Job::ReadConfiguration) => {
-                    self.execute_read_configuration(&id, hardware.as_mut())
+                Some(Job::ResumeOledEdit(request)) => {
+                    self.execute_oled_edit(hardware.as_mut(), &request, true)
+                        .await;
+                    recover_oled = self.state.lock().await.journal.operations
+                        [&request.operation_id]
+                        .needs_oled_recovery();
+                    connected =
+                        self.state.lock().await.devices[&id].device.connection_state == "ready";
+                    continue;
+                }
+                Some(Job::ReadConfiguration(target)) => {
+                    self.execute_read_configuration(&id, hardware.as_mut(), target)
                         .await;
                     connected =
                         self.state.lock().await.devices[&id].device.connection_state == "ready";
@@ -126,6 +201,7 @@ impl Runtime {
                 }
                 Some(Job::ReadOled(reply)) => {
                     let result = hardware.oled_state().await;
+                    self.publish_information(&id, hardware.information()).await;
                     if result
                         .as_ref()
                         .err()
@@ -182,10 +258,9 @@ impl Runtime {
                             // Consume the latest status after the chunk sequence,
                             // including notifications observed during readback.
                             status = hardware.refresh().await?;
-                            if status.brightness
-                                != (1..=100)
-                                    .contains(&configuration.device.brightness_percent)
-                                    .then_some(configuration.device.brightness_percent)
+                            if let Some(brightness) = configuration.device.brightness_percent
+                                && status.brightness
+                                    != (1..=100).contains(&brightness).then_some(brightness)
                             {
                                 return Err(Error("CONFIGURATION_CHANGED"));
                             }
@@ -200,13 +275,15 @@ impl Runtime {
                             if let Some(configuration) = configuration {
                                 let mut state = self.state.lock().await;
                                 let entry = state.devices.get_mut(&id).unwrap();
+                                entry.readback_supported = true;
                                 entry.document.configuration =
                                     configuration.complete_configuration();
                                 entry.document.readback = Some(configuration);
                                 entry.document.base_token = Uuid::new_v4().to_string();
                                 state.emit("configuration.changed", json!({"deviceId": id}));
                             }
-                            self.publish_hardware(&id, &status).await;
+                            self.publish_hardware(&id, &status, hardware.information())
+                                .await;
                             if seed_mock {
                                 let mut state = self.state.lock().await;
                                 state.devices.get_mut(&id).unwrap().document.configuration =

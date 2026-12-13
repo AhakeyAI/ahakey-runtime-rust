@@ -1,5 +1,7 @@
 pub mod device;
 pub mod hardware;
+pub mod information;
+pub mod lever;
 pub mod mock;
 pub mod state;
 pub mod x1;

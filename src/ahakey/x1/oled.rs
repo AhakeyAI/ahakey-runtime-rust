@@ -7,17 +7,13 @@ use crate::{
 };
 use tokio::sync::{mpsc, watch};
 
-pub(super) const CATALOG: &[u8] = b"x1-c582-hw1-p1-1.0.0-r001";
 pub const PROFILE: &str = "x1-cp2-resource-v1";
 
 pub use crate::oled::{Entry, State};
 
 pub(super) async fn identify(io: &mut impl CommandTransport) -> Result<()> {
-    let response = io.query(&frame(0x9f, &[])).await?;
-    if response != frame(0x9f, &[&[0][..], CATALOG].concat()) {
-        return Err(Error("UNSUPPORTED_CAPABILITY"));
-    }
-    // Catalog is shared by older builds. Actual typed read replies are required;
+    super::catalog::observe(io).await?;
+    // Firmware labels do not describe capabilities. Require typed metadata;
     // a generic success ACK is never accepted as resource capability evidence.
     metadata(io, Target::ModeDefault { mode: 0 }).await?;
     Ok(())
@@ -100,8 +96,28 @@ pub(super) async fn upload(
     pause: watch::Receiver<bool>,
     progress: mpsc::Sender<f64>,
 ) -> Result<()> {
+    upload_with_baseline(io, target, asset, pause, progress, None)
+        .await
+        .map(|_| ())
+}
+pub(super) async fn upload_with_baseline(
+    io: &mut impl CommandTransport,
+    target: &Target,
+    asset: &Prepared,
+    pause: watch::Receiver<bool>,
+    progress: mpsc::Sender<f64>,
+    baseline: Option<&crate::oled::Baseline>,
+) -> Result<Entry> {
     identify(io).await?;
     let current = metadata(io, target.clone()).await?;
+    if current.write_state == "writing" {
+        return Err(Error("RESOURCE_RECOVERY_PENDING"));
+    }
+    if let Some(baseline) = baseline
+        && (baseline.profile != PROFILE || baseline.entry != current)
+    {
+        return Err(Error("OLED_CONFLICT"));
+    }
     if asset.info.frame_count > target.max_frames() {
         return Err(Error("TOO_MANY_FRAMES"));
     }
@@ -111,7 +127,7 @@ pub(super) async fn upload(
         && current.byte_length as usize == asset.info.byte_length
         && current.crc32 == asset.info.crc32
     {
-        return Ok(());
+        return Ok(current);
     }
     if *pause.borrow() {
         return Err(Error("UPLOAD_PAUSED"));
@@ -154,7 +170,7 @@ pub(super) async fn upload(
     {
         return Err(Error("RESOURCE_VERIFY_FAILED"));
     }
-    Ok(())
+    Ok(actual)
 }
 async fn ack(io: &mut impl CommandTransport, opcode: u8, payload: &[u8]) -> Result<()> {
     let response = io.query(&frame(opcode, payload)).await?;
@@ -169,6 +185,8 @@ mod tests {
     use super::*;
     use crate::oled::{FRAME_BYTES, Resource};
     use std::collections::VecDeque;
+
+    const CATALOG: &[u8] = b"x1-c582-hw1-p1-1.0.0-r001";
 
     struct Script(VecDeque<(Vec<u8>, Vec<u8>)>);
     #[async_trait::async_trait]
@@ -208,6 +226,73 @@ mod tests {
         let mut steps = vec![(frame(0x9f, &[]), frame(0x9f, &[&[0][..], CATALOG].concat()))];
         steps.extend(metadata_script(0, false, 0));
         steps
+    }
+    #[tokio::test]
+    async fn guarded_upload_rejects_external_changes_before_begin_even_if_asset_matches() {
+        let target = Target::ModeDefault { mode: 2 };
+        let baseline = crate::oled::Baseline {
+            profile: PROFILE.into(),
+            entry: Entry {
+                target: target.clone(),
+                valid: false,
+                write_state: "empty".into(),
+                frame_count: 0,
+                byte_length: 0,
+                crc32: 0,
+                max_frames: 8,
+            },
+        };
+        let asset = Prepared {
+            info: Resource {
+                resource_id: "a".repeat(64),
+                width: 160,
+                height: 80,
+                frame_count: 1,
+                interval_ms: 100,
+                byte_length: FRAME_BYTES,
+                crc32: 42,
+            },
+            bytes: vec![0; FRAME_BYTES],
+        };
+        let mut steps = probe();
+        steps.extend(metadata_script(8, true, 42));
+        let mut io = Script(steps.into());
+        let (_, pause) = watch::channel(false);
+        let (progress, _) = mpsc::channel(4);
+        let error =
+            upload_with_baseline(&mut io, &target, &asset, pause, progress, Some(&baseline))
+                .await
+                .unwrap_err();
+        assert_eq!(error.0, "OLED_CONFLICT");
+        assert!(io.0.is_empty());
+    }
+    #[tokio::test]
+    async fn catalog_versions_do_not_gate_captured_resource_metadata() {
+        let capture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/x1-hw2-readback.json"))
+                .unwrap();
+        for identity in [
+            hex(capture["responses"]["aabb9fccdd"].as_str().unwrap()),
+            frame(0x9f, b"\0future-x1-firmware"),
+            frame(0x9f, &[0]),
+        ] {
+            let mut steps = vec![(frame(0x9f, &[]), identity)];
+            // Initial capability probe, followed by all 19 resource slots.
+            for entry in std::iter::once(0).chain(0..19) {
+                for selector in [2, 3] {
+                    let command = frame(0x88, &[selector, entry]);
+                    let encoded: String = command.iter().map(|b| format!("{b:02x}")).collect();
+                    let response = hex(capture["responses"][&encoded].as_str().unwrap());
+                    steps.push((command, response));
+                }
+            }
+            let mut io = Script(steps.into());
+            let observed = state(&mut io).await.unwrap();
+            assert_eq!(observed.entries.len(), 19);
+            assert_eq!((observed.width, observed.height), (160, 80));
+            assert_eq!(observed.entries.iter().filter(|e| e.valid).count(), 2);
+            assert!(io.0.is_empty());
+        }
     }
     #[tokio::test]
     async fn remote_cp2_capture_upload_and_resume_after_uncertain_commit() {
@@ -281,15 +366,22 @@ mod tests {
         assert!(io.0.is_empty());
     }
     #[tokio::test]
-    async fn shared_catalog_with_generic_ack_does_not_enable_resource_writes() {
-        let mut steps = probe();
-        steps.truncate(2);
-        steps[1].1 = frame(0x88, &[0]);
-        let mut io = Script(steps.into());
-        assert_eq!(
-            identify(&mut io).await.unwrap_err().0,
-            "UNSUPPORTED_CAPABILITY"
-        );
-        assert!(io.0.is_empty());
+    async fn generic_metadata_ack_does_not_enable_resource_writes_for_any_catalog() {
+        for identity in [
+            frame(0x9f, &[&[0][..], CATALOG].concat()),
+            frame(0x9f, b"\0future-x1-firmware"),
+            frame(0x9f, &[0]),
+        ] {
+            let mut steps = probe();
+            steps.truncate(2);
+            steps[0].1 = identity;
+            steps[1].1 = frame(0x88, &[0]);
+            let mut io = Script(steps.into());
+            assert_eq!(
+                identify(&mut io).await.unwrap_err().0,
+                "UNSUPPORTED_CAPABILITY"
+            );
+            assert!(io.0.is_empty());
+        }
     }
 }

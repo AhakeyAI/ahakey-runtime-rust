@@ -93,6 +93,31 @@ impl Hardware for MockX1 {
         self.oled.insert(entry, asset.info.clone());
         Ok(())
     }
+    async fn upload_oled_checked(
+        &mut self,
+        baseline: &crate::oled::Baseline,
+        asset: &crate::oled::Prepared,
+        pause: tokio::sync::watch::Receiver<bool>,
+        progress: tokio::sync::mpsc::Sender<f64>,
+    ) -> Result<crate::oled::Entry> {
+        let before = self.oled_state().await?;
+        if before.profile != baseline.profile
+            || !before.entries.iter().any(|e| e == &baseline.entry)
+        {
+            return Err(Error("OLED_CONFLICT"));
+        }
+        if baseline.entry.matches_resource(&asset.info) {
+            return Ok(baseline.entry.clone());
+        }
+        self.upload_oled(&baseline.entry.target, asset, pause, progress)
+            .await?;
+        self.oled_state()
+            .await?
+            .entries
+            .into_iter()
+            .find(|e| e.target == baseline.entry.target)
+            .ok_or(Error("DEVICE_INVALID_RESPONSE"))
+    }
     fn configuration_commands(
         &self,
         configuration: &crate::configuration::Configuration,
@@ -115,7 +140,15 @@ impl Hardware for MockX1 {
         &self,
         request: &crate::operation::Mutation,
     ) -> Result<Option<crate::configuration::transaction::Plan>> {
-        crate::ahakey::x1::commands::transaction_plan(request).map(Some)
+        let plan = crate::ahakey::x1::commands::transaction_plan(request)?;
+        if plan
+            .groups
+            .iter()
+            .any(|group| group.desired["type"] == "consumer")
+        {
+            return Err(Error("UNSUPPORTED_CAPABILITY"));
+        }
+        Ok(Some(plan))
     }
     async fn connect(&mut self) -> Result<HardwareState> {
         self.connected = true;
@@ -133,7 +166,7 @@ impl Hardware for MockX1 {
             battery: Some(82),
             work_mode: 0,
             light_mode: 0,
-            lever: Some("manual"),
+            lever_position: Some(1),
             brightness: Some(self.brightness),
         })
     }

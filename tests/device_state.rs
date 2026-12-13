@@ -34,10 +34,10 @@ impl Hardware for SilentLever {
             light_mode: 0,
             battery: Some(80),
             brightness: Some(50),
-            lever: Some(if self.automatic.load(Ordering::SeqCst) {
-                "automatic"
+            lever_position: Some(if self.automatic.load(Ordering::SeqCst) {
+                0
             } else {
-                "manual"
+                1
             }),
         })
     }
@@ -73,19 +73,22 @@ async fn silent_lever_changes_reach_subscribers_without_configuration_reads_or_w
         )
         .await
         .unwrap();
-    for (position, expected) in [(false, "manual"), (true, "automatic"), (false, "manual")] {
+    for (position, expected) in [(false, 1), (true, 0), (false, 1)] {
         automatic.store(position, Ordering::SeqCst);
         tokio::time::timeout(Duration::from_millis(350), async {
             loop {
                 let event = events.recv().await.unwrap();
-                if event.kind == "device.changed" && event.data["lever"] == expected {
+                if event.kind == "device.changed" && event.data["leverPosition"] == expected {
                     break;
                 }
             }
         })
         .await
         .unwrap_or_else(|_| panic!("No device.changed event for {expected} lever"));
-        assert_eq!(runtime.subscribe().await.0["devices"][0]["lever"], expected);
+        assert_eq!(
+            runtime.subscribe().await.0["devices"][0]["leverPosition"],
+            expected
+        );
     }
     assert_eq!(configuration_reads.load(Ordering::SeqCst), 1);
     assert_eq!(runtime.hooks().await["preferences"]["enabled"], false);

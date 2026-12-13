@@ -24,12 +24,14 @@ impl Record {
     pub fn needs_oled_recovery(&self) -> bool {
         self.oled_transaction
             && self.operation.status == "paused"
-            && matches!(self.request, Mutation::Oled(_))
+            && matches!(self.request, Mutation::Oled(_) | Mutation::OledEdit(_))
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Journal {
     pub version: u8,
+    #[serde(default)]
+    pub voice_routes: crate::voice::routes::Store,
     pub operations: BTreeMap<String, Record>,
     // Last ACK-confirmed configurations for audit. A new BLE session cannot trust these.
     pub configurations: BTreeMap<String, Configuration>,
@@ -38,6 +40,7 @@ impl Default for Journal {
     fn default() -> Self {
         Self {
             version: 1,
+            voice_routes: Default::default(),
             operations: BTreeMap::new(),
             configurations: BTreeMap::new(),
         }
@@ -62,19 +65,21 @@ impl Storage {
         if journal.version != 1 {
             return Err(Error("STORAGE_VERSION_UNSUPPORTED"));
         }
+        crate::voice::routes::validate_store(&journal.voice_routes)?;
         for record in journal.operations.values_mut() {
             if !record.operation.terminal() {
                 if record.operation.status == "paused" {
                     continue;
                 }
-                record.operation.status = if matches!(record.request, Mutation::Oled(_))
-                    || record.configuration_transaction.is_some()
-                {
-                    "paused"
-                } else {
-                    "failed"
-                }
-                .into();
+                record.operation.status =
+                    if matches!(record.request, Mutation::Oled(_) | Mutation::OledEdit(_))
+                        || record.configuration_transaction.is_some()
+                    {
+                        "paused"
+                    } else {
+                        "failed"
+                    }
+                    .into();
                 record.operation.effect = "unknown".into();
                 record.operation.error_code = Some("RUNTIME_RESTARTED".into());
                 if let Some(progress) = &mut record.operation.configuration_progress {

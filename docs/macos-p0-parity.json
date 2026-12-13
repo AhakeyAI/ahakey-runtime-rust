@@ -1,0 +1,494 @@
+{
+  "objective": "解决 P0，完整复刻现有 macOS Studio 的功能与界面；设备由 Runtime 统一管理",
+  "status": "in_progress",
+  "reference": {
+    "repository": "AhakeyAI/desktop",
+    "commit": "e25e23fbc58d5b0c67b2ff31269cb85b00befdb3",
+    "version": "0.2.4 build 624",
+    "handoffDocumentCommit": "6768cf5503316178a2f9d0f5b9d765bda4df55be",
+    "extractedSource": "/private/tmp/ahakey-native-reference-e25e23f",
+    "inspectedScreens": [
+      "studio-guide-controls.jpg",
+      "help-tour-keys.jpg",
+      "help-tour-voice.jpg",
+      "help-tour-lever.jpg",
+      "help-tour-device.jpg",
+      "help-tour-hooks-add.jpg"
+    ],
+    "installedApp": "0.2.3 build 144; older than reference, not the acceptance baseline",
+    "nativeUiAutomation": "CUA helper unavailable; inspected pinned source and bundled screenshots"
+  },
+  "work": [
+    {
+      "id": "component-editing",
+      "status": "partial",
+      "implemented": [
+        "Selected key action and description share one scoped operation; other key/mode/device drafts remain untouched",
+        "Key view/edit states, Cmd+E, return, write locking, continue-editing/finish-editing results",
+        "Editing baseline freezes on entering modify and survives cache refresh, reload and new drafts",
+        "Conflict dialog can adopt without writing or overwrite precisely the reviewed hardware value",
+        "Brightness submission, synchronization and history restoration are scoped to brightness",
+        "Old Studio description drafts migrate to the corresponding key while retaining original field values and unknown baselines",
+        "Lever now has independent frozen two-position baseline, native view/edit/result workflow, persistent device-scoped drafts and verified-receipt reconciliation",
+        "Brightness inspector now follows view/edit/Cmd+E/return/write/continue/finish, locks controls during writes, exits editing on mode/connection changes and preserves global drafts",
+        "LCD now has native three-state single/multi artwork editing, fixed bottom write actions, scoped drafts, explicit overwrite confirmation, crop retention and continue/finish results",
+        "Single-key and brightness editors read their target before entering edit; request ID, device identity and connection generation prevent late completion from opening a different editor. Existing drafts retain their frozen baselines."
+      ],
+      "remaining": [
+        "Native view/edit states for lighting, standby, theme and voice-route components",
+        "Complete visual parity, dark/light appearance and native component layout",
+        "Capability-aware ordinary macro readback limits and dedicated Voice route editor"
+      ]
+    },
+    {
+      "id": "configuration-truth",
+      "status": "partial",
+      "implemented": [
+        "Readable device preflight verifies every target before first write",
+        "External target edits reject without writes; unrelated edits survive",
+        "Missing baseline after failed write requires a new read",
+        "Preflight rejection reports no effects and is not blindly resumable",
+        "keymap.edit requires one complete key and an observed editing baseline or explicit legacy confirmation",
+        "Initial single-key writes compare the full editing snapshot against fresh hardware before any command",
+        "Typed keymapConflict is retained through journal, WebSocket and Tauri session",
+        "Reviewed overwrite is compared again; another hardware edit cannot be silently overwritten",
+        "Description-only changes preserve the action without rewriting it",
+        "Studio key drafts clear only after verified save/readback; ACK-only results retain drafts",
+        "brightness.edit requires a frozen observed brightness baseline or explicit legacy confirmation, excludes descriptions, freshly checks before hardware writes and returns durable typed brightnessConflict",
+        "Reviewed brightness overwrite rechecks the reviewed value; unverified proposals against readable firmware return current hardware for review without writing",
+        "Brightness drafts retain baseline across refresh/reload, do not inherit new baselines when migrating old drafts, and clear only for matching revisions with complete post-save verification",
+        "ACK-only brightness completion retains the draft and displays an acknowledged result; save-time value changes fail post-save verification",
+        "Brightness Tauri command/ACL, schema, IPC, native session forwarding, pause/resume and native-style UI are covered; communication examples compile with current optional key fields",
+        "LCD proposals freeze per-slot metadata, preflight the whole scope, guard every target including no-op resume targets, durably receipt each verified slot, and reconcile only matching local revisions",
+        "Configuration transaction preflight, pre-save and post-save read only requested components; unrelated observations remain intact.",
+        "Persistent per-field verification masks distinguish verified fields from ACK-only fields on partially readable firmware. Resuming unknown effects requires observation of every target.",
+        "Typed Voice/Consumer editing carries client-owned baselines and conflict values; K1 writes protect untouched modes through durable route evidence and fresh save/recovery checks."
+      ],
+      "remaining": [
+        "Extend client-owned baselines and reviewed overwrite contracts to lighting, standby, theme and the remaining host Voice preset policies",
+        "Extend displayed value provenance and verified versus ACK-only receipts to settings and all resource views"
+      ]
+    },
+    {
+      "id": "device-identity-and-capabilities",
+      "status": "partial",
+      "implemented": [
+        "Device.information carries connectionId, typed firmware identity, per-query capabilities and timestamped signal through Runtime events and the Tauri bridge",
+        "Native identity parsing displays complete catalog key, HW1/HW2, version and protocol profile; malformed, unread and legacy identities remain distinct",
+        "Every connection starts with unknown capabilities; disconnect and reconnect clear old identity, RSSI and K1 support",
+        "K1 support is established by the current connection; unverified advanced Voice writes cannot silently fall back to the legacy path",
+        "macOS samples connected-peripheral RSSI every 3 seconds with a 500 ms timeout; Studio hides measurements older than 10 seconds",
+        "Studio device information exposes firmware, hardware and expandable query evidence; disconnected and older Runtime data do not display stale facts",
+        "Regression coverage includes two independent devices, reconnect generations, identity frame validity, native WebSocket forwarding, stale RSSI and keyboard focus",
+        "Continuous discovery now registers later keyboards once; Studio persists the selected device, preserves missing-device selection and keeps editing selection independent from Voice/Hooks bindings. Authenticated IPC, bridge and UI regression coverage is complete locally.",
+        "Connection-scoped per-component readback support distinguishes unknown, supported and explicitly unsupported brightness, keys and mode lights; timeouts and malformed replies never establish legacy support.",
+        "consumerRoutes is published only after current-connection capability and dedicated K1 readback succeed; ordinary empty projections cannot enable or misrepresent Consumer."
+      ],
+      "remaining": [
+        "Signed firmware catalog verification, trust context and anti-rollback; a reported key is not an attestation of the running image",
+        "Extend per-component capabilities to the remaining Voice, light, standby, theme and resource protocol variants",
+        "Native device naming and Battery Service fallback",
+        "Physical CoreBluetooth acceptance of continuous discovery and simultaneous ownership of two real peripherals",
+        "HW1/HW2 physical device acceptance of identity, reconnects, K1 negotiation and RSSI"
+      ]
+    },
+    {
+      "id": "typed-response-matching-and-connection-generations",
+      "status": "partial",
+      "implemented": [
+        "Response waiting matches the full request: ordinary key mode/index, display selector and target, and K1 version/action/correlation/mode/chunk progress",
+        "WS2 reads cannot be completed by write ACKs; malformed long errors and unrelated typed rejections are ignored",
+        "Typed K1 negative capability replies finish the probe without disconnecting or enabling route support",
+        "Per-connection framing distinguishes status lengths, K1 binary error correlations and ACR3/ACR4 envelopes",
+        "Production GATT exchange drains already-arrived orphan replies before sending while retaining unsolicited state",
+        "Cancellation during GATT write or response waiting invalidates admission; later writes require a new connection",
+        "Disconnect invalidates decoded response queues and cached state; each new connection has a diagnostic connectionId",
+        "Regression cases include native e25e23f matcher vectors, byte/MTU fragmentation, wrong selectors, duplicate queued ACKs and cancelled exchanges"
+      ],
+      "remaining": [
+        "Add complete ACR3/ACR4 command matching when their negotiated resource transfer paths are ported; envelope framing alone does not enable these features",
+        "Verify queued-operation cancellation and connection ownership across the full Runtime/Studio lifecycle",
+        "Validate HW1/HW2 real-link timing, reconnects and legacy ACK behavior; no-ID ACKs still depend on serialized synchronized sessions and readback"
+      ]
+    },
+    {
+      "id": "lever-physical-position-and-confirmed-bindings",
+      "status": "partial",
+      "implemented": [
+        "HardwareState and Device expose physical leverPosition independently from confirmed automatic/manual/disabled/shortcut/macro bindings",
+        "WS2 0x97 decoder preserves both positions and action bytes; native shortcut/macro validation rejects malformed or held-key actions",
+        "Fresh approval queries status, identity, binding and final status on the same serialized connection; a changed position cannot grant approval",
+        "Exact legacy catalog ACK plus independent status retains the native legacy upper-auto/lower-manual behavior",
+        "Hook polling requires fresh binding evidence and matching connection, position, mode and approval revision; cached UI facts never grant a new approval",
+        "Read-only lever.get is exposed through authenticated Runtime IPC, Tauri command permissions and the native session bridge",
+        "Studio shows physical upper/lower positions separately from assigned actions, exposes both bindings and explicit reading, and clears unknown/disconnected display",
+        "Regression first reproduced unknown-binding approval; tests now cover reversed positions, all non-automatic actions, malformed reads, movement during read, stale cache and UI/native forwarding",
+        "lever.edit accepts two complete positions, a frozen editor baseline and current connectionId; ordinary keymap base tokens and unrelated component state remain unchanged",
+        "Confirmed writes perform fresh preflight, preserve typed conflicts, recheck reviewed overwrite, serialize one native 0x97 setting command and verify both positions afterward",
+        "Operations persist possible effects before writing, retain verified receipts across restart, deduplicate IDs and mark missing/mismatched readback as unknown without automatic replay",
+        "Reads and writes have bounded hardware waits; unanswered writes invalidate the connection, while journal persistence is not interrupted by transport timeouts",
+        "Studio physical lever opens a global inspector with view/edit/Cmd+E/return/write/continue/finish workflows and both independent positions",
+        "Native untouched-peer disabling, 52-byte shared budget, held-key macro validation, shortcut capture and preservation of unrepresentable raw actions are implemented",
+        "Lever drafts and tasks share durable workspace storage, survive component/mode changes and clear only for a matching draft revision and verified receipt",
+        "Late reads from an old connection cannot replace the new editor baseline; Tauri bridge forwards edit payloads, conflicts and verified receipts"
+      ],
+      "remaining": [
+        "Signed catalog trust gating remains part of the device identity work",
+        "Full native appearance including light/dark rendering and the remaining inspector layout refinements",
+        "Embed native per-tool approval status and controls in the lever editor; Codex/Kimi session ownership and restoration remain part of Hook parity",
+        "HW1/HW2 real-device acceptance of custom actions, physical movement, persistence after power loss and real AI sessions"
+      ]
+    },
+    {
+      "id": "voice-routes-fn-ahatype-and-deferred-transcripts",
+      "status": "partial",
+      "implemented": [
+        "New installations default to native combined gestures: release before threshold starts tap recording; another press/release ends it; reaching the threshold starts held recording and release ends it. Existing hold/toggle preferences remain unchanged.",
+        "The press gate captures one source and key, uses unique monotonic deadline tickets, ignores duplicate/overlapping presses and prevents stale timers from starting a replacement press. Native PressGate vectors were ported.",
+        "Independent F18 excludes modifier chords at press time; release retains the captured owner even when modifiers change. Finalized audio cannot leave an owner that stops later manual preview.",
+        "Runtime owns timers without a Studio subscriber. Permission/input loss, missing held-key snapshots, helper exit, cancellation and shutdown invalidate pending presses.",
+        "Explicit BLE device association captures connection identity and hardware mode separately from stable HID identity. Mode changes invalidate pending gestures, finish held audio without discarding its transcript, and preserve a tap session and its captured output policy.",
+        "Recovery restores the saved HID identity and explicit BLE association without name matching or automatically starting audio; disconnected or unread bound keyboards remain unready.",
+        "Studio exposes combined gestures, validated 200–2000 ms threshold, exact input and keyboard choices, pending/recording locks and readiness. Unsupported controls remain hidden with older Runtime versions.",
+        "Schema, API documentation, authenticated IPC, native WebSocket forwarding, three press-gate vectors, eight Runtime scenarios and four browser scenarios cover the local implementation; the settings screenshot was inspected.",
+        "Typed Consumer Action validates usage 1..1023 and Voice/index 0 only. Legacy command generation and the simulator reject unsupported Consumer writes.",
+        "K1 capability requires exact flags=3 and four modes. Six 20-byte route reads validate correlation, mode, offset, fixed 102-byte length, stable CRC and padding; Consumer no longer appears disabled through its empty ordinary projection.",
+        "Raw voiceRoute evidence survives opaque ordinary readback. A failed capability probe defers the whole next recovery batch and keeps Voice unknown instead of retrying the next mode or declaring disabled.",
+        "K1 writes force readback verification, protect untouched modes using durable raw-route baselines before and after save, and recheck those baselines after restart. Lost COMMIT acknowledgements require explicit reconnect/read/resume without replaying an already applied action.",
+        "Key1 displays and edits current-mode system dictation, preserves Consumer in frozen baselines/conflicts, and supports switching back to F18. The option requires consumerRoutes from the current connection and is unavailable on other keys or older Runtime capabilities.",
+        "Eleven additional Runtime tests, one real WebSocket Tauri bridge test and three browser scenarios cover native route parsing, save-time reversal, untouched-mode mutation/restart, lost receipts, capability gates and typed editing. Consumer editor screenshot inspected.",
+        "Applied host settings are stored per BLE device and mode, with exact System Consumer/App F18/Fn F19/custom transport validation. Explicit custom F18/F19 never arms recording or Fn conversion.",
+        "Voice edits freeze both hardware and host baselines. Host conflicts return durable current settings for explicit review; settings commit atomically with the verified hardware operation, and failed hardware/storage saves retain the old host policy.",
+        "Explicit App presets use the native combined gesture and each mode’s threshold. Stored routes require explicit HID/BLE association and matching current connection/mode/readback; native short/long cloud policies require an enabled, authenticated account before hardware writes.",
+        "The macOS helper maps F19 to Fn only on the selected AhaKey HID service with exact registry ancestry matching. User-owned F19 mappings and unrelated entries are preserved; ambiguous devices never acquire a mapping.",
+        "Fn ownership is journaled before the OS write, keyed to the boot session. Mode/route/input changes and orderly exit restore the owned entry; EOF and next-launch crash recovery restore ownership, while unreadable/failed restores retain evidence.",
+        "Runtime correlates Fn command acknowledgements, rejects stale replies, reports a three-second timeout, and waits for the helper during normal shutdown. Fn restoration does not require microphone/Speech permissions.",
+        "Studio Key1 now exposes native preset categories and nested Fn/custom choice, per-mode threshold, persisted drafts, frozen host baseline and reviewed host-conflict resubmission. The native bridge preserves proposals/conflicts and current Fn status.",
+        "Five additional Runtime tests, strengthened authenticated IPC, one Tauri bridge scenario, four browser scenarios and eight native mapping scenarios pass. Apple Silicon and Intel helpers compile using macOS 13 release targets; App/Fn editor screenshots inspected.",
+        "Ported native SpeechAnalyzer backend with installed-resource selection and legacy SFSpeechRecognizer fallback, preserving requested locale/on-device-only policy and off-main-thread startup cancellation.",
+        "Ported audio-span transcript accumulator and ambiguous revision retention, editable-target detection at stop, and 360pt nonactivating capsule with native font/line limits.",
+        "Multiple finishing sessions are isolated; late results are retained without replacing new HUD or input. Native output is single-attempt and cancelled callbacks are ignored.",
+        "Runtime memory-only transcript store, snapshot summaries, authenticated read/edit/copy with revision checks and 3-second matching native acknowledgement; errors/timeouts preserve entries.",
+        "Studio Voice and Key1 view have retained/reviewable transcripts, saved edits and explicit copy; Key1 editing hides the list. Reviewed copy updates the current result without authorizing automatic paste.",
+        "AhaType login/register/profile/master state in Runtime with authenticated IPC, Tauri snapshot/event bridge and Studio account panel; no credentials in public views or browser persistence.",
+        "Key1 short/long cloud policy editing and account guidance retain scoped drafts; hardware writes require cloud master and login. Recording captures policy, 8-second deadline falls back to original, native resolve checks target and outputs once.",
+        "Account changes isolate pending results; quota/membership/network failures preserve login. Invalid account storage preserves original data and does not prevent Runtime/local speech startup.",
+        "Deterministic cloud failures/deadline, actual loopback HTTP contract, simulated physical key-to-cloud flow, native resolve/target tests, real Tauri Socket bridge and UI account/draft regression passed.",
+        "Runtime switch-account, coupon redemption and monthly/quarterly/yearly payment orders now have QR data, 2-second background status polling with a 180-second deadline, entitlement refresh and stale-account/order isolation. Studio payment UI and contract alignment were completed in the subsequent account stage.",
+        "Account schema, Rust request serialization and Studio types now agree on orders, feature flags, login phone and notices. Tests validate real serialized views and every action, old views and invalid input; empty-struct actions reject unknown fields.",
+        "Studio supports monthly/quarterly/yearly plans, 132px QR image, native clipboard write, manual order refresh/close, coupon redemption and account switching. Background receipt survives closing the panel; older Runtime features remain hidden.",
+        "Native zero-limit quota semantics and camelCase recharge prices are supported. Opening a signed-in panel refreshes profile; login focus respects already-active user input. Clipboard access is write-only.",
+        "First-use voice.setup prepares a four-mode host routing plan from current K1 records or typed legacy 0x96 global state; state 2 overrides inactive ordinary keys. Matching explicit custom F18/F19 and existing same-device policies are preserved; otherwise defaults are local-only.",
+        "Applying the host plan validates the connection, configuration token and complete proposal, persists all four host choices, and performs no keyboard writes. HID enablement is a separate explicit step. Three Runtime integration tests cover persistence/activation, stale baselines/custom preservation and legacy Consumer/Cursor F19 behavior.",
+        "First-use activation now has its own typed voice.setup action. It checks the confirmed four-mode host choices, connection ID and readback token under the same state lock as preference activation; reconnect cannot bind a stale proposal to a replacement connection. Prepare/apply/activate contracts and public documentation are synchronized.",
+        "Studio guide and advanced Voice settings share busy state. Unedited values follow Runtime while sparse local edits retain unsaved language/settings, fixing the reproduced old enabled/HID overwrite. Missing permissions, partial saves, incomplete modes, changed connections and unknown reply outcomes have explicit behavior; unknown outcomes require fresh readback and never replay automatically.",
+        "Five Runtime first-use integration scenarios pass, including authenticated local IPC/events, failed input activation retaining saved routes, successful exact-HID activation, stale reconnect rejection and failed storage preserving prior state. One Tauri real WebSocket scenario covers all three actions and event state; ten new UI cases and guide screenshot inspection pass.",
+        "CP2.6 all-mode firmware initialization now spans strict restore/source checks, exact four-mode preview, confirmed 408-byte publication, durable operation journal, pre-COMMIT recheck and read-only recovery after lost ACK/reconnect/restart. Authenticated IPC, JSON Schema, Tauri operation receipts and Studio confirmation/recovery UI are integrated and tested."
+      ],
+      "remaining": [
+        "Legacy global Consumer handoff, legacy F18/Fn relay and import of native default/explicit custom routes and cloud preferences. Physical HW1/HW2 CP2.6 initialization and power-cycle retention remain to be accepted.",
+        "Remembered login information, legacy account migration, real backend/payment acceptance and signed-application account/voice acceptance.",
+        "Real microphone and OS-model acceptance, physical Consumer/F18/Fn/custom shortcuts, editable focus across apps, TCC/signature migration and final native visual parity.",
+        "Signed Studio candidate containing matching Runtime/Studio/native helpers and updated source pin."
+      ]
+    },
+    {
+      "id": "hook-receipts-host-identity-and-session-policy-restoration",
+      "status": "pending"
+    },
+    {
+      "id": "legacy-data-hook-entry-and-background-migration",
+      "status": "pending"
+    },
+    {
+      "id": "native-interface-parity-and-real-device-acceptance",
+      "status": "pending"
+    },
+    {
+      "id": "lcd-baselines-receipts-and-native-editor",
+      "status": "partial",
+      "implemented": [
+        "oled.edit supports up to four distinct targets within one single-task mode or the shared multi-task group; schema and authenticated IPC are covered",
+        "All frozen baselines are checked before any write, then rechecked at the native transport before BEGIN; reviewed overwrites are checked again",
+        "Possible effects are journaled before writes, each verified slot receipt is durable before the next slot; partial success and restart retain receipts",
+        "Explicit resume re-reads targets, skips confirmed resources including lost COMMIT acknowledgements, and rejects external changes even between preflight and a no-op receipt",
+        "resource.limitFrames derives an immutable evenly sampled asset without hardware effects; completed artwork supplies its default slot capped at eight frames",
+        "Restricted Tauri commands and the native WebSocket bridge forward proposals, conflicts, receipts and derived resources",
+        "Studio persists independent device/slot baselines, resources, revisions and small thumbnails; single-task drafts are per mode and multi-task drafts share three slots",
+        "Native view/edit/Cmd+E/return/write/continue/finish interactions, three status thumbnails, single/multi scope and fixed bottom actions are implemented",
+        "Only matching verified receipts clear drafts; completed without receipts remains unverified; partial success retains the remaining drafts and newer revisions",
+        "Pre-submit reads and reviewed overrides detect conflicts; adoption sends no hardware writes; old device-only material stays unassigned until explicitly chosen",
+        "Generation changes invalidate stale reads, resource preparation and write confirmations; static cropping retains the WebView while unsaved",
+        "Thumbnail display requires current metadata and resource identity; task history and pause/resume retain original operation IDs",
+        "Ten Runtime transaction tests plus native protocol guard, immutable derivation, authenticated IPC, Tauri forwarding, six frontend model tests and nine UI scenarios cover these paths"
+      ],
+      "remaining": [
+        "HW1/HW2 acceptance including interrupted transfer recovery and power-loss persistence",
+        "Apply and read actual single/multi display mode separately from resource storage",
+        "GIF automatic resize/timing/frame adaptation, ACR3/ACR4 negotiated transfer and resource delete/restore",
+        "Full native appearance and live canvas artwork preview as part of global UI parity",
+        "Signed application bundle incorporating the new Runtime revision"
+      ]
+    },
+    {
+      "id": "continuous-discovery-and-persistent-device-selection",
+      "status": "partial",
+      "implemented": [
+        "Keeps CoreBluetooth adapter handles and continuously discovers later devices; serial per-device workers are never replaced by repeated scans",
+        "Discovery has a 12-second attempt deadline, bounded stop-scan cleanup, periodic recovery and prompt shutdown; unexpected discovery exit reaches process supervision",
+        "device.scan accepts only an authenticated empty object, coalesces requests and reports current state without writes or changing existing manual disconnect intent",
+        "Snapshot discovery and discovery.changed share a documented/schema-defined state; inactive, scanning, waiting and error remain distinct from connected-device facts",
+        "CLI identity filtering and explicit one-time initialization remain scoped to the requested keyboard",
+        "Tauri forwards snapshots/events and restricts the scan command to the active generation; later devices append and current-device events replace rather than duplicate",
+        "Studio persists selected device identity across reload, waits for a missing choice and exposes explicit switching; same-name choices show distinguishing IDs",
+        "Each device retains its own editing baseline and draft; switching or rescanning never silently rebinds Voice HID or Hook approval targets",
+        "Search controls retain existing device facts through failures, support old Runtime versions and ignore late failures from an old generation",
+        "Five backend discovery scenarios, authenticated IPC, a real local WebSocket bridge test and six browser scenarios pass; device information screenshot inspected"
+      ],
+      "remaining": [
+        "HW1/HW2 physical acceptance: second keyboard arriving later, Bluetooth toggling/permission changes, lost UUID recovery and simultaneous real peripherals",
+        "Signed application bundle incorporating the new Runtime and Studio revisions"
+      ]
+    },
+    {
+      "id": "component-scoped-reads-and-partial-firmware",
+      "status": "partial",
+      "implemented": [
+        "Authenticated configuration.readComponent supports a strict brightness, key or mode-lights target; every read exposes a request ID and bounded attempt state.",
+        "Native selected reads query only catalog plus the selected component. Valid legacy negative replies affect only that component; other device observations remain available.",
+        "Partial readbacks represent unknown brightness as null and preserve known keys and modes. Only complete validated observations become a full device configuration.",
+        "Save preflight and verification use component selections and persisted per-field verification masks; mixed firmware initialization verifies known fields and retains explicit ACK-only outcomes for the rest.",
+        "Restricted Tauri command, ACL, snapshots and events carry the new read contract and partial readback without generation leaks.",
+        "Studio key and brightness editors fetch fresh component facts, preserve independent drafts, and reject superseded requests or late results after navigation or reconnection.",
+        "Protocol, authenticated IPC, transaction, native WebSocket bridge and five new browser scenarios pass; key and brightness screenshots inspected."
+      ],
+      "remaining": [
+        "HW1/HW2 and legacy firmware acceptance of partial readback support and mixed verified/ACK-only saves.",
+        "Extend the same component contracts to remaining Voice, standby, theme and display controls as their native protocols are ported.",
+        "Signed candidate bundle incorporating the new Runtime and Studio revisions."
+      ]
+    }
+  ],
+  "lastValidation": {
+    "date": "2026-12-08",
+    "stage": "CP2.6 four-mode firmware initialization, durable read-only recovery and complete client flow",
+    "runtime": "232 passed, 0 failed, 1 hardware test ignored in full offline locked suite; eight initialization protocol/Runtime/IPC tests passed again after lint-only chunk changes. Clippy all-targets -D warnings passed.",
+    "tauri": "39 library and 4 supervisor tests passed. Restricted bridge preserves original plan, rejects stale generations and retains initialization receipts in operation events/snapshots; format check passed.",
+    "studio": "54 unit tests passed; final TypeScript/Vite production build passed; 103 Playwright tests passed including six initialization cases. Inspected final initialization screenshot: four-mode plan, inline confirmation and visible write action.",
+    "contracts": "VoiceInitialization requests, preview, edit and operation status included in JSON Schema, Rust and TypeScript. Real serialized proposals and operations validated through authenticated IPC; public API docs updated.",
+    "native": "No native source changed this stage. The pinned native K1RouteInitialization and StudioK1InitializationView informed eligibility, source retention, confirmation and UI copy.",
+    "realHardware": "Fake keyboard transport, local WebSocket services and browser fixtures only. No real keyboard writes, microphone, account/payment, IDE or installed application exercised.",
+    "remaining": "Legacy Consumer handoff, F18/Fn compatibility, native preferences/data migration, Hook/host identity and policy recovery, remaining device and visual parity, signed candidate and real acceptance.",
+    "release": "No commit/push/install or complete app bundle. runtime-source.json still points to 33dd97453f916b280e23d3bf1e4f251e3ac855e0; update it after committing the matching tested Runtime before packaging.",
+    "logs": {
+      "runtime": "/private/tmp/ahakey-initialization-runtime-full.log",
+      "targeted": "/private/tmp/ahakey-initialization-final-targeted.log",
+      "clippy": "/private/tmp/ahakey-initialization-clippy.log",
+      "tauri": "/private/tmp/ahakey-initialization-tauri.log",
+      "unit": "/private/tmp/ahakey-initialization-unit.log",
+      "build": "/private/tmp/ahakey-initialization-build.log",
+      "browser": "/private/tmp/ahakey-initialization-ui-full.log"
+    }
+  },
+  "validationHistory": [
+    {
+      "runtime": "192 tests passed in full suite, 1 hardware test ignored; final transcript integration suite 3 passed including newly added timeout/late-receipt test. Clippy all-targets -D warnings passed.",
+      "tauri": "35 tests passed, including authenticated local WebSocket forwarding for transcript revision and confirmed review.",
+      "studio": "54 unit tests and all 79 Playwright tests passed; production build passed; reviewed transcript screenshot inspected.",
+      "native": "43 XCTest cases passed: native accumulator vectors, PCM conversion, cancellation, session isolation, single output, review-copy synchronization and 360pt HUD constraints. Final arm64/x86_64 speech bundles compiled for macOS 13 and ad-hoc signatures verified.",
+      "contracts": "Draft 2020-12 schema and transcript read/edit/copy valid/invalid cases validated.",
+      "realHardware": "No microphone, input listener, actual keyboard/IDE, or installed Studio acceptance performed; tests use fake audio and paste targets.",
+      "release": "Temporary speech components only. No complete Studio package, install, commit, push or release. runtime-source.json still pins 33dd97453f916b280e23d3bf1e4f251e3ac855e0.",
+      "logs": {
+        "runtime": "/private/tmp/ahakey-speech-runtime-final.log",
+        "transcripts": "/private/tmp/ahakey-speech-retention-final.log",
+        "tauri": "/private/tmp/ahakey-speech-tauri-full.log",
+        "unit": "/private/tmp/ahakey-speech-studio-unit.log",
+        "browser": "/private/tmp/ahakey-speech-ui-final.log",
+        "build": "/private/tmp/ahakey-speech-studio-build-final.log",
+        "native": "/private/tmp/ahakey-speech-native-final.log",
+        "bundles": "/private/tmp/ahakey-speech-bundles-final.log",
+        "clippy": "/private/tmp/ahakey-speech-clippy-final.log"
+      }
+    },
+    {
+      "date": "2026-12-08",
+      "runtime": "cargo test --locked --quiet: 185 passed, 0 failed, 1 hardware test ignored. Five added tests cover exact presets/policy validation, durable host settings, explicit custom F18, conflict/no-write, failed-save retention, current-mode Fn ownership, stale replies and acknowledged shutdown. Authenticated voice.routes access/validation covered.",
+      "tauri": "34 library tests passed, including frozen host settings and voiceConflict forwarding through a real local WebSocket.",
+      "studio": "Production TypeScript/Vite build passed; 54 unit tests and all 75 Playwright tests passed. Four new scenarios cover draft reload, Fn versus custom F19, frozen host baseline, and explicit review/resubmit without hidden writes. App/Fn screenshots inspected.",
+      "native": "8 native fake-device Fn lease scenarios passed; arm64 and x86_64 input helpers compiled with Swift 5 and macOS 13 deployment targets. No live mapping or input listener was started.",
+      "contracts": "Draft 2020-12 schema validates preset/action constraints, per-mode settings, policy baselines/conflicts, Fn status and scoped key edits.",
+      "browser": "isolated local Chrome via PLAYWRIGHT_CHROMIUM_EXECUTABLE",
+      "realHardware": "No physical keyboard, actual input method, microphone, real IDE or installed app exercised. Native F18/Fn legacy routing, permission/identity/hold behavior and first-use acceptance remain.",
+      "release": "Per-device/mode presets, scoped native Fn mapping/recovery, Tauri/Studio editing and helper build commands updated locally. No bundle, installation, commit, push or release. Runtime pin remains 33dd97453f916b280e23d3bf1e4f251e3ac855e0.",
+      "logs": {
+        "runtime": "/private/tmp/ahakey-voice-presets-runtime-final.log",
+        "tauri": "/private/tmp/ahakey-voice-presets-tauri-full.log",
+        "unit": "/private/tmp/ahakey-voice-presets-studio-unit.log",
+        "browser": "/private/tmp/ahakey-voice-presets-ui-full.log",
+        "build": "/private/tmp/ahakey-voice-presets-studio-build-final.log",
+        "native": "/private/tmp/ahakey-fn-native-tests-final.log"
+      }
+    },
+    {
+      "date": "2026-12-08",
+      "runtime": "cargo test --locked --quiet: 180 passed, 0 failed, 1 hardware test ignored. Eleven added tests cover K1 native route records, fragmented reads, malformed/CRC/projection replies, capability gates and Runtime transaction save/recovery behavior.",
+      "tauri": "33 library tests passed, including Consumer target/baseline/conflict preservation through a real local WebSocket bridge.",
+      "studio": "Production TypeScript/Vite build passed; 54 unit tests and all 71 Playwright tests passed. Three Consumer scenarios also re-passed after strengthening the capable non-Voice gate check; optional raw route evidence type compiled. Consumer editor screenshot inspected.",
+      "contracts": "Draft 2020-12 schema validated, including Consumer bounds and unknown fields, Voice-only configuration roles and 102-byte route evidence.",
+      "browser": "isolated local Chrome via PLAYWRIGHT_CHROMIUM_EXECUTABLE",
+      "realHardware": "No physical keyboard, microphone, real IDE or installed application exercised. Consumer hardware output/macOS dictation, F18 permissions/reconnect and HW1/HW2 acceptance remain. Fn/Globe and full four-mode host presets remain unimplemented.",
+      "release": "Consumer/K1 Runtime route readback and persistence guards, schema/docs, Studio typed editing and bridge tests updated locally. No app bundle, installation, commit, push or release. runtime-source.json remains pinned to 33dd97453f916b280e23d3bf1e4f251e3ac855e0.",
+      "logs": {
+        "runtime": "/private/tmp/ahakey-consumer-runtime-full.log",
+        "tauri": "/private/tmp/ahakey-consumer-tauri-full.log",
+        "frontendUnit": "/private/tmp/ahakey-consumer-studio-unit.log",
+        "browserFull": "/private/tmp/ahakey-consumer-studio-ui-full.log",
+        "browserConsumerFinal": "/private/tmp/ahakey-consumer-ui-capability.log",
+        "productionBuild": "/private/tmp/ahakey-consumer-studio-build-final.log"
+      }
+    },
+    {
+      "date": "2026-12-08",
+      "runtime": "cargo test --locked --quiet: 169 passed, 0 failed, 1 hardware test ignored. Includes three native gesture ownership/timer vectors and eight Runtime/IPC scenarios with real background timing, fake keyboard state, recovery and authenticated local WebSocket.",
+      "tauri": "32 library tests passed, including combined settings, exact HID/BLE identity, threshold, pending events, hardware-mode context and stale-generation rejection through the native WebSocket bridge.",
+      "studio": "Production TypeScript/Vite build passed; 54 unit tests and all 68 Playwright tests passed. Four gesture-setting cases cover combined mode, threshold bounds, distinct device choices, pending locks, readiness and old Runtime compatibility. Settings screenshot inspected.",
+      "browser": "isolated local Chrome via PLAYWRIGHT_CHROMIUM_EXECUTABLE",
+      "realHardware": "No physical BLE keyboard, microphone, real IDE or installed app exercised in this validation. Consumer/Fn and four-mode routes are not yet implemented; real F18/permission/reconnect acceptance remains.",
+      "release": "Native-equivalent F18 gesture state, explicit BLE association, stable identity recovery, schema/docs, Studio controls and bridge validation updated locally. No app bundle, installation, commit, push or release."
+    },
+    {
+      "date": "2026-12-08",
+      "runtime": "cargo test --locked --quiet: 158 passed, 0 failed, 1 hardware test ignored. Includes selected query scopes, malformed/legacy distinctions, mixed firmware verification and strict authenticated component-read IPC.",
+      "tauri": "31 library tests passed, including targeted read forwarding, correlated request identity and nullable partial readback. cargo check --tests --examples passed.",
+      "studio": "Production TypeScript/Vite build passed; 54 unit tests and all 64 Playwright tests passed. Five component-read scenarios also passed with key and brightness visual layout checks; both screenshots inspected.",
+      "browser": "isolated local Chrome via PLAYWRIGHT_CHROMIUM_EXECUTABLE",
+      "realHardware": "No physical BLE keyboard or real IDE exercised in this validation. HW1/HW2, legacy firmware, two-keyboard, Voice and Hook acceptance remain.",
+      "release": "Component-read Runtime API/schema/docs, scoped transaction verification, Tauri command/ACL and Studio editing behavior updated locally. No app bundle, installation, commit, push or release."
+    },
+    {
+      "date": "2026-12-08",
+      "runtime": "cargo test --locked --quiet: 151 passed, 0 failed, 1 hardware test ignored. Includes five continuous-discovery tests and authenticated device.scan / discovery.changed IPC coverage.",
+      "tauri": "30 library tests passed, including scan snapshot, restricted rescan command, new-device and same-device event updates, stale generation rejection and scan failure retaining device facts.",
+      "studio": "Production TypeScript/Vite build passed; 54 unit tests and all 59 Playwright tests passed. Six new device-discovery UI scenarios cover selection persistence, missing devices, per-device drafts, mode/battery/identity isolation, rescan failures, old Runtime compatibility and late responses. Device information layout screenshot inspected.",
+      "browser": "isolated local Chrome via PLAYWRIGHT_CHROMIUM_EXECUTABLE",
+      "realHardware": "No physical BLE keyboard or real IDE exercised this turn. Two-keyboard discovery/reconnect acceptance, Voice and Hook real-device checks remain.",
+      "release": "Continuous discovery, strict IPC/schema/docs, Tauri command/ACL/events and persistent Studio device selection updated locally. Production frontend build only; no app bundle, installation, commit, push or release."
+    },
+    {
+      "date": "2026-12-08",
+      "runtime": "cargo test --locked --quiet: 145 passed, 0 failed, 1 hardware test ignored. Includes ten new screen transaction tests, native guarded transfer, immutable frame sampling and authenticated IPC.",
+      "tauri": "29 library tests passed, including oled.edit baseline/conflict/receipt and resource.limitFrames forwarding. cargo check --examples verified separately.",
+      "studio": "Production TypeScript/Vite build passed; 54 unit tests and all 53 Playwright tests passed. LCD three-state screenshot inspected and footer write action verified fully visible.",
+      "browser": "isolated local Chrome via PLAYWRIGHT_CHROMIUM_EXECUTABLE",
+      "realHardware": "No physical keyboard or real IDE session exercised this turn. LCD interrupted-transfer and power-loss acceptance remain.",
+      "release": "LCD Runtime transaction/schema, Tauri command/ACL and Studio editor updated locally. Frontend production build only; no app bundle, installation, commit, push or release."
+    },
+    {
+      "date": "2026-12-08",
+      "runtime": "cargo test --locked --quiet: 132 passed, 0 failed, 1 hardware test ignored. Includes five brightness tests: frozen/reviewed conflicts, legacy versus readable behavior, post-save mismatch, parameter validation and real authenticated IPC.",
+      "tauri": "28 library tests passed, including brightness.edit baseline, conflict and verification forwarding; cargo check --examples passed after updating the existing smoke example fields.",
+      "studio": "TypeScript/Vite production build, 48 unit tests and all 47 Playwright tests passed. Brightness view/edit/conflict screenshots inspected; two targeted visual checks also passed.",
+      "browser": "isolated local Chrome via PLAYWRIGHT_CHROMIUM_EXECUTABLE",
+      "realHardware": "No physical keyboard or real IDE session exercised. Brightness power-loss persistence and legacy firmware acceptance remain, along with the broader native parity acceptance matrix.",
+      "release": "Brightness Runtime API/transactions, Tauri command/permissions, Studio inspector/drafts and documentation updated locally. Production frontend build only; no app bundle, installation, commit, push or release."
+    },
+    {
+      "date": "2026-12-08",
+      "stage": "AhaType account and cloud processing",
+      "runtime": "207 tests passed in full suite, 1 hardware test ignored; final cloud-focused suite 15 passed after static-check cleanup. Clippy all-targets -D warnings passed.",
+      "tauri": "36 library tests plus 4 supervisor tests passed; account control and ahatype.changed traverse authenticated local WebSocket bridge.",
+      "studio": "54 unit tests and all 83 Playwright tests passed; production TypeScript/Vite build passed. Account screenshot inspected.",
+      "native": "48 XCTest cases passed using fake audio and editable targets; arm64/x86_64 speech apps compiled for macOS 13 and ad-hoc signatures verified.",
+      "contracts": "Draft 2020-12 schema checked; account request/view positive and negative examples validated, including rejection of public token field.",
+      "realHardware": "No real account credentials, microphone, keyboard or IDE used. Tests use synthetic accounts and fake audio. Real backend/signed app acceptance remains.",
+      "release": "Temporary speech components only; no complete Studio package, install, commit, push or release. runtime-source.json remains 33dd97453f916b280e23d3bf1e4f251e3ac855e0.",
+      "logs": {
+        "runtime": "/private/tmp/ahakey-cloud-runtime-final.log",
+        "cloud": "/private/tmp/ahakey-cloud-targeted-final.log",
+        "clippy": "/private/tmp/ahakey-cloud-clippy-final.log",
+        "tauri": "/private/tmp/ahakey-cloud-tauri.log",
+        "unit": "/private/tmp/ahakey-cloud-studio-unit.log",
+        "browser": "/private/tmp/ahakey-cloud-ui-final.log",
+        "build": "/private/tmp/ahakey-cloud-studio-build.log",
+        "native": "/private/tmp/ahakey-cloud-native.log",
+        "bundles": "/private/tmp/ahakey-cloud-bundles.log"
+      }
+    },
+    {
+      "date": "2026-12-08",
+      "stage": "Current-code improvement audit including payment backend increment",
+      "runtime": "cargo test --offline --locked: 213 passed, 0 failed, 1 hardware test ignored. Cloud-focused payment suite: 21 passed.",
+      "contracts": "Confirmed mismatch: strict AhaTypeView rejects loginPhone/order/notice/features; switchAccount, redeemCoupon, createOrder, refreshOrder and closeOrder are absent from AhaTypeRequest. Old basic view sample passes. This remains an open P0 item.",
+      "tauri": "Not rerun in this audit; preceding basic-account validation was 36 library + 4 supervisor tests.",
+      "studio": "No payment UI or TypeScript contract yet. Not rerun in this audit; preceding basic-account validation was 54 unit + 83 UI tests and production build.",
+      "native": "Not changed or rerun in this audit; preceding validation was 48 XCTest cases and dual-architecture helper compilation.",
+      "realHardware": "No real account, payment, microphone, keyboard, IDE or installed app acceptance performed in this audit.",
+      "release": "No commit, push, installation or release in this audit; Studio runtime-source.json still pins 33dd97453f916b280e23d3bf1e4f251e3ac855e0.",
+      "logs": {
+        "runtime": "/private/tmp/ahakey-improvements-runtime-check.log",
+        "cloud": "/private/tmp/ahakey-payment-unit.log",
+        "contracts": "/private/tmp/ahakey-improvements-contract-check.log"
+      }
+    },
+    {
+      "date": "2026-12-08",
+      "stage": "Account contracts and native subscription UI",
+      "runtime": "215 passed in full suite, 0 failed, 1 hardware test ignored; cloud-focused suite 23 passed. Clippy all-targets -D warnings passed.",
+      "contracts": "Actual Rust View serialization and all Request variants validated against JSON Schema, including old basic views and rejection of public credentials/unknown command fields.",
+      "studio": "54 unit and 87 full UI tests passed; final account UI tests 8 passed after focus, wording and disconnected close-button fixes. Production build passed; payment layout screenshot inspected.",
+      "tauri": "Final lockfile preserves all pre-existing package versions; 37 library tests plus 4 supervisor tests passed, including unsolicited payment/entitlement event forwarding.",
+      "native": "Speech unchanged; preceding 48 XCTest and dual-architecture helper compile/signature results retained.",
+      "realHardware": "Synthetic accounts, local mock payment and clipboard only. No real payment, credentials, hardware, microphone, IDE or installed app acceptance.",
+      "release": "No complete Studio package, installation, commit, push or release. runtime-source.json remains 33dd97453f916b280e23d3bf1e4f251e3ac855e0.",
+      "logs": {
+        "runtime": "/private/tmp/ahakey-account-runtime-full.log",
+        "contracts": "/private/tmp/ahakey-account-contract-tests.log",
+        "clippy": "/private/tmp/ahakey-account-clippy.log",
+        "tauri": "/private/tmp/ahakey-account-tauri-final.log",
+        "unit": "/private/tmp/ahakey-account-unit.log",
+        "browser": "/private/tmp/ahakey-account-ui-full.log",
+        "browserFinal": "/private/tmp/ahakey-account-ui-final.log",
+        "build": "/private/tmp/ahakey-account-build.log"
+      }
+    },
+    {
+      "date": "2026-12-08",
+      "stage": "Current-source improvement audit after first-use Voice host setup increment",
+      "runtime": "cargo test --offline --locked: 222 passed, 0 failed, 1 hardware test ignored. Includes three first-use integration tests plus new routing and legacy query tests.",
+      "tauri": "cargo test --offline --locked: 37 library and 4 supervisor tests passed. No dedicated voice.setup bridge scenario yet.",
+      "studio": "Corrected VoiceSetupPanel actionLabel import. TypeScript check, 54 unit tests and production build passed. All 87 existing Playwright tests passed; these do not exercise the new first-use panel. Main workspace screenshot inspected against pinned native help screenshot.",
+      "native": "No native changes or re-run in this audit; preceding 48 XCTest and dual-architecture helper compilation/signature checks retained as previous-stage evidence.",
+      "contracts": "Voice setup types are present in Rust/Schema/TypeScript; Runtime integration validates serialized prepare/apply/preview shapes. Public method documentation and dedicated bridge/UI coverage remain.",
+      "realHardware": "No actual keyboard, microphone, account, payment, IDE or installed-app acceptance performed. Current tests use mocks and local services.",
+      "release": "No commit, push, full application package, installation or release. runtime-source.json remains 33dd97453f916b280e23d3bf1e4f251e3ac855e0.",
+      "logs": {
+        "runtime": "/private/tmp/ahakey-current-audit-runtime.log",
+        "tauri": "/private/tmp/ahakey-current-audit-tauri.log",
+        "unit": "/private/tmp/ahakey-current-audit-unit.log",
+        "build": "/private/tmp/ahakey-current-audit-build.log",
+        "browser": "/private/tmp/ahakey-current-audit-ui.log"
+      }
+    },
+    {
+      "date": "2026-12-08",
+      "stage": "First-use Voice host routing, guarded activation and complete client flow",
+      "runtime": "224 passed, 0 failed, 1 hardware test ignored in full offline locked suite; five first-use integration tests pass. Clippy all-targets -D warnings passed.",
+      "tauri": "38 library and 4 supervisor tests passed; restricted real WebSocket bridge covers prepare/apply/activate, exact HID binding, stale generation and voice.changed. Rust format check passed.",
+      "studio": "54 unit tests passed. Final production TypeScript/Vite build and all 97 Playwright tests passed, including ten first-use tests. Guide screenshot inspected and activation button reachability verified.",
+      "contracts": "Rust/JSON Schema/TypeScript include prepare/apply/activate. Actual proposals and apply requests validate against schema; activation payload validated and executed through authenticated Runtime IPC. Public contract docs updated.",
+      "native": "No native source changed this stage; previous 48 XCTest and dual-architecture temporary helper compile/signature evidence retained.",
+      "realHardware": "All tests use fake keyboards, local services and simulated permission/voice state. No real keyboard, microphone, account, payment, IDE or installed app exercised.",
+      "remaining": "CP2.6 firmware initialization, legacy Consumer ownership handoff, F18/Fn relay and native preferences migration; real keyboard/permission/signed-app acceptance and the rest of the full parity goal remain.",
+      "release": "No commit, push, complete application package or installation. runtime-source.json remains 33dd97453f916b280e23d3bf1e4f251e3ac855e0.",
+      "logs": {
+        "runtime": "/private/tmp/ahakey-voice-setup-runtime-full.log",
+        "clippy": "/private/tmp/ahakey-voice-setup-clippy.log",
+        "tauri": "/private/tmp/ahakey-voice-setup-tauri-full.log",
+        "unit": "/private/tmp/ahakey-voice-setup-unit.log",
+        "build": "/private/tmp/ahakey-voice-setup-build.log",
+        "browser": "/private/tmp/ahakey-voice-setup-ui-full.log"
+      }
+    }
+  ]
+}

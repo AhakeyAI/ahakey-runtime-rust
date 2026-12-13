@@ -21,11 +21,45 @@ pub struct ConfigurationPatch {
     pub base_token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brightness_percent: Option<u8>,
+    /// Frozen when the brightness editor opens, not the latest Runtime cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brightness_baseline: Option<BrightnessBaseline>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub descriptions: Vec<DescriptionPatch>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum BrightnessBaseline {
+    Observed { value: u8 },
+    Unverified,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrightnessConflict {
+    pub current: u8,
+}
 impl ConfigurationPatch {
+    pub fn validate_brightness_editor(&self) -> Result<()> {
+        self.validate()?;
+        if self.brightness_baseline.is_none()
+            || self.brightness_percent.is_none()
+            || !self.descriptions.is_empty()
+        {
+            return Err(Error("INVALID_PARAMS"));
+        }
+        Ok(())
+    }
     pub fn validate(&self) -> Result<()> {
+        if self.brightness_baseline.is_some()
+            && (self.brightness_percent.is_none() || !self.descriptions.is_empty())
+        {
+            return Err(Error("INVALID_PARAMS"));
+        }
+        if let Some(BrightnessBaseline::Observed { value }) = self.brightness_baseline
+            && !(1..=100).contains(&value)
+        {
+            return Err(Error("INVALID_PARAMS"));
+        }
         if self.operation_id.is_empty()
             || self.operation_id.len() > 128
             || self.device_id.is_empty()

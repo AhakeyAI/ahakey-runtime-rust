@@ -26,7 +26,7 @@ impl Runtime {
             .operations
             .get(id)
             .ok_or(Error("OPERATION_NOT_FOUND"))?;
-        if !matches!(record.request, Mutation::Oled(_))
+        if !matches!(record.request, Mutation::Oled(_) | Mutation::OledEdit(_))
             && record.configuration_transaction.is_none()
         {
             return Err(Error("UNSUPPORTED_CAPABILITY"));
@@ -49,7 +49,7 @@ impl Runtime {
             .operations
             .get(id)
             .ok_or(Error("OPERATION_NOT_FOUND"))?;
-        if !matches!(record.request, Mutation::Oled(_))
+        if !matches!(record.request, Mutation::Oled(_) | Mutation::OledEdit(_))
             && record.configuration_transaction.is_none()
         {
             return Err(Error("UNSUPPORTED_CAPABILITY"));
@@ -70,6 +70,13 @@ impl Runtime {
         }
         if !state.storage_healthy {
             return Err(Error("STORAGE_ERROR"));
+        }
+        if matches!(
+            request,
+            Mutation::VoiceInitialization(_) | Mutation::VoiceHandoff(_)
+        ) && state.voice.active()
+        {
+            return Err(Error("VOICE_BUSY"));
         }
         let entry = state
             .devices
@@ -104,6 +111,7 @@ impl Runtime {
         if sender
             .try_send(match request.clone() {
                 Mutation::Oled(upload) => Job::ResumeOled(upload),
+                Mutation::OledEdit(edit) => Job::ResumeOledEdit(edit),
                 request => Job::ResumeConfiguration(request),
             })
             .is_err()
@@ -144,9 +152,19 @@ impl Runtime {
         if !state.storage_healthy {
             return Err(Error("STORAGE_ERROR"));
         }
+        if let Mutation::VoiceHandoff(edit) = &request {
+            state.check_handoff_host(edit, false)?;
+        }
         // No silent eviction: every accepted ID remains recoverable until explicit maintenance.
         if state.journal.operations.len() >= MAX_OPERATIONS {
             return Err(Error("BUSY"));
+        }
+        if matches!(
+            request,
+            Mutation::VoiceInitialization(_) | Mutation::VoiceHandoff(_)
+        ) && state.voice.active()
+        {
+            return Err(Error("VOICE_BUSY"));
         }
         let entry = state
             .devices
@@ -158,7 +176,20 @@ impl Runtime {
         if entry.busy {
             return Err(Error("BUSY"));
         }
-        if entry.document.base_token != request.base_token() {
+        if matches!(
+            request,
+            Mutation::Lever(_) | Mutation::VoiceInitialization(_) | Mutation::VoiceHandoff(_)
+        ) {
+            if entry
+                .device
+                .information
+                .as_ref()
+                .map(|i| i.connection_id.as_str())
+                != Some(request.base_token())
+            {
+                return Err(Error("CONNECTION_CHANGED"));
+            }
+        } else if entry.document.base_token != request.base_token() {
             return Err(Error("BASE_CONFLICT"));
         }
         if let Mutation::Configuration(config) = &request {
@@ -178,6 +209,32 @@ impl Runtime {
         }
         entry.busy = true;
         let operation = Operation {
+            keymap_conflict: None,
+            voice_conflict: None,
+            brightness_conflict: None,
+            lever_conflict: None,
+            lever_receipt: None,
+            oled_conflict: None,
+            voice_handoff: match &request {
+                Mutation::VoiceHandoff(r) => Some(crate::voice::handoff::Status {
+                    before: r.baseline.clone(),
+                    choice: r.choice,
+                    phase: "accepted".into(),
+                    host_prepared: false,
+                    verified_connection_id: None,
+                    recovered: false,
+                }),
+                _ => None,
+            },
+            voice_initialization: match &request {
+                Mutation::VoiceInitialization(r) => Some(crate::voice::initialization::Status {
+                    modes: r.baseline.modes.clone(),
+                    verified_connection_id: None,
+                    recovered: false,
+                }),
+                _ => None,
+            },
+            oled_receipts: vec![],
             operation_id: request.operation_id().to_owned(),
             device_id: request.device_id().to_owned(),
             status: "accepted".into(),
@@ -222,6 +279,7 @@ impl Runtime {
             self.storage.save(&state.journal).await?;
             return Err(Error("DEVICE_NOT_READY"));
         }
+        state.reconcile_voice_route();
         state.emit("operation.changed", json!(operation));
         Ok(operation)
     }

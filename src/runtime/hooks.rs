@@ -120,7 +120,7 @@ impl Runtime {
                         return None;
                     }
                     let (sender, receiver) = oneshot::channel();
-                    entry.sender.try_send(Job::RefreshHardware(sender)).ok()?;
+                    entry.sender.try_send(Job::ReadLever(sender)).ok()?;
                     entry.busy = true;
                     Some((device_id, revision, receiver))
                 })
@@ -129,17 +129,22 @@ impl Runtime {
             }
         };
         if let Some((device_id, revision, receiver)) = refresh
-            && let Ok(Ok(Ok(hardware))) =
-                tokio::time::timeout(std::time::Duration::from_secs(3), receiver).await
+            && let Ok(Ok(Ok(reading))) =
+                tokio::time::timeout(std::time::Duration::from_secs(4), receiver).await
         {
             let mut state = self.state.lock().await;
-            if hardware.lever == Some("automatic")
+            if reading.assigned_action() == Some(crate::ahakey::lever::AssignedAction::Automatic)
                 && state.hooks.preferences.enabled
                 && state.hooks.preferences.allow_automatic
                 && state.hooks.revision == revision
                 && state.devices.get(&device_id).is_some_and(|e| {
                     e.device.connection_state == "ready"
                         && !e.busy
+                        && e.desired_connected
+                        && e.device.work_mode == Some(reading.hardware.work_mode)
+                        && e.device.lever_position == reading.hardware.lever_position
+                        && e.device.information.as_ref().map(|i| &i.connection_id)
+                            == reading.connection_id.as_ref()
                         && e.device.lever.as_deref() == Some("automatic")
                 })
             {

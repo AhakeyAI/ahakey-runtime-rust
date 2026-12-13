@@ -41,7 +41,26 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
                 .hook_select(selection.request_id, selection.learning)
                 .await
         }
+        "voice.transcript" => runtime.voice_transcript(decode(params)?).await,
+        "ahatype.get" => Ok(json!(runtime.ahatype().await)),
+        "ahatype.control" => Ok(json!(runtime.control_ahatype(decode(params)?).await?)),
         "voice.get" => Ok(json!(runtime.voice().await)),
+        "voice.routes" => {
+            let params: DeviceParams = decode(params)?;
+            runtime.configuration(&params.device_id).await?;
+            Ok(json!(
+                runtime
+                    .voice()
+                    .await
+                    .routes
+                    .get(&params.device_id)
+                    .cloned()
+                    .unwrap_or_default()
+            ))
+        }
+        "voice.setup" => runtime.voice_setup(decode(params)?).await,
+        "voice.initialize" => runtime.voice_initialization(decode(params)?).await,
+        "voice.handoff" => runtime.voice_handoff(decode(params)?).await,
         "voice.configure" => Ok(json!(runtime.configure_voice(decode(params)?).await?)),
         "voice.control" => {
             #[derive(serde::Deserialize)]
@@ -57,6 +76,30 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
                     .await?
             ))
         }
+        "device.scan" => {
+            if !params.is_object() {
+                return Err(Error("INVALID_PARAMS"));
+            }
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Empty {}
+            let _: Empty = decode(params)?;
+            Ok(json!(runtime.request_device_scan().await?))
+        }
+        "configuration.readComponent" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Request {
+                device_id: String,
+                target: crate::configuration::ReadTarget,
+            }
+            let request: Request = decode(params)?;
+            Ok(json!(
+                runtime
+                    .read_component(&request.device_id, request.target)
+                    .await?
+            ))
+        }
         "configuration.read" => {
             let params: DeviceParams = decode(params)?;
             Ok(json!(runtime.read_configuration(&params.device_id).await?))
@@ -65,9 +108,36 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
             let params: DeviceParams = decode(params)?;
             Ok(json!(runtime.configuration(&params.device_id).await?))
         }
+        "lever.edit" => {
+            let operation = runtime.edit_lever(decode(params)?).await?;
+            Ok(json!({"operationId":operation.operation_id,"status":operation.status}))
+        }
+        "lever.get" => {
+            let params: DeviceParams = decode(params)?;
+            Ok(json!(runtime.read_lever(&params.device_id).await?))
+        }
         "oled.get" => {
             let params: DeviceParams = decode(params)?;
             Ok(json!(runtime.oled_state(&params.device_id).await?))
+        }
+        "oled.edit" => {
+            let operation = runtime.edit_oled(decode(params)?).await?;
+            Ok(json!({"operationId":operation.operation_id,"status":operation.status}))
+        }
+        "resource.limitFrames" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Limit {
+                resource_id: String,
+                max_frames: u16,
+            }
+            let args: Limit = decode(params)?;
+            Ok(json!(
+                runtime
+                    .resources
+                    .limit_frames(&args.resource_id, args.max_frames)
+                    .await?
+            ))
         }
         "oled.upload" => {
             let operation = runtime.upload_oled(decode(params)?).await?;
@@ -86,12 +156,20 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
             let params: OperationParams = decode(params)?;
             Ok(json!(runtime.operation(&params.operation_id).await?))
         }
-        "configuration.patch" => {
-            let operation = runtime.patch_configuration(decode(params)?).await?;
+        "configuration.patch" | "brightness.edit" => {
+            let request: crate::configuration::patch::ConfigurationPatch = decode(params)?;
+            if method == "brightness.edit" {
+                request.validate_brightness_editor()?;
+            }
+            let operation = runtime.patch_configuration(request).await?;
             Ok(json!({"operationId":operation.operation_id,"status":operation.status}))
         }
-        "keymap.apply" => {
-            let operation = runtime.apply_keymap(decode(params)?).await?;
+        "keymap.apply" | "keymap.edit" => {
+            let request: crate::configuration::keymap::KeymapApply = decode(params)?;
+            if method == "keymap.edit" {
+                request.validate_editor()?;
+            }
+            let operation = runtime.apply_keymap(request).await?;
             Ok(json!({"operationId":operation.operation_id,"status":operation.status}))
         }
         "configuration.apply" => {

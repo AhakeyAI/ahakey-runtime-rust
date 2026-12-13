@@ -6,6 +6,42 @@ use crate::{
 use serde_json::json;
 
 impl Runtime {
+    pub async fn read_lever(&self, id: &str) -> Result<crate::wire::Device> {
+        let receiver = {
+            let mut state = self.state.lock().await;
+            if state.stopping {
+                return Err(Error("RUNTIME_STOPPING"));
+            }
+            let entry = state.devices.get_mut(id).ok_or(Error("DEVICE_NOT_FOUND"))?;
+            if entry.device.connection_state != "ready" || !entry.desired_connected {
+                return Err(Error("DEVICE_NOT_READY"));
+            }
+            if entry.busy {
+                return Err(Error("BUSY"));
+            }
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            entry
+                .sender
+                .try_send(Job::ReadLever(sender))
+                .map_err(|_| Error("BUSY"))?;
+            entry.busy = true;
+            receiver
+        };
+        let reading = tokio::time::timeout(std::time::Duration::from_secs(4), receiver)
+            .await
+            .map_err(|_| Error("DEVICE_TIMEOUT"))?
+            .map_err(|_| Error("DEVICE_DISCONNECTED"))??;
+        let state = self.state.lock().await;
+        let entry = state.devices.get(id).ok_or(Error("DEVICE_NOT_FOUND"))?;
+        if entry.device.connection_state != "ready"
+            || entry.device.information.as_ref().map(|i| &i.connection_id)
+                != reading.connection_id.as_ref()
+        {
+            return Err(Error("DEVICE_DISCONNECTED"));
+        }
+        Ok(entry.device.clone())
+    }
+
     pub async fn connect(&self, id: &str, connected: bool) -> Result<()> {
         let mut state = self.state.lock().await;
         if state.stopping {
@@ -25,13 +61,19 @@ impl Runtime {
             .map_err(|_| Error("BUSY"))?;
         entry.busy = true;
         entry.desired_connected = connected;
+        state.reconcile_voice_route();
         Ok(())
     }
-    pub(super) async fn publish_hardware(&self, id: &str, hardware: &HardwareState) {
+    pub(super) async fn publish_hardware(
+        &self,
+        id: &str,
+        hardware: &HardwareState,
+        information: Option<crate::ahakey::information::DeviceInformation>,
+    ) {
         crate::debug::event("device.state", || {
             json!({
                 "deviceId":id, "workMode":hardware.work_mode, "lightMode":hardware.light_mode,
-                "battery":hardware.battery, "lever":hardware.lever, "brightness":hardware.brightness,
+                "battery":hardware.battery, "leverPosition":hardware.lever_position, "brightness":hardware.brightness,
             })
         });
         let mut state = self.state.lock().await;
@@ -40,7 +82,13 @@ impl Runtime {
         entry.device.connection_state = "ready".into();
         entry.device.battery_percent = hardware.battery;
         entry.device.work_mode = Some(hardware.work_mode);
-        entry.device.lever = hardware.lever.map(str::to_owned);
+        entry.device.lever_position = hardware.lever_position;
+        entry.device.lever = information
+            .as_ref()
+            .and_then(|i| i.lever.as_ref())
+            .and_then(|bindings| bindings.assigned_action(hardware.lever_position))
+            .map(|action| action.as_str().to_owned());
+        entry.device.information = information;
         entry.lighting_supported = hardware.brightness.is_some();
         let device = entry.device.clone();
         if old.connection_state == "ready"
@@ -62,7 +110,7 @@ impl Runtime {
                     .document
                     .readback
                     .as_ref()
-                    .map(|readback| readback.device.brightness_percent)
+                    .and_then(|readback| readback.device.brightness_percent)
             });
         let external_change = known_brightness.is_some_and(|brightness| {
             (1..=100).contains(&brightness).then_some(brightness) != hardware.brightness
@@ -70,11 +118,32 @@ impl Runtime {
         if external_change {
             state.invalidate(id);
         }
+        state.reconcile_voice_route();
         state.restore_features();
         if old != device {
             state.emit("device.changed", json!(device));
         }
     }
+    pub(super) async fn publish_information(
+        &self,
+        id: &str,
+        information: Option<crate::ahakey::information::DeviceInformation>,
+    ) {
+        let mut state = self.state.lock().await;
+        let entry = state.devices.get_mut(id).unwrap();
+        if entry.device.connection_state != "ready"
+            || entry.device.information.as_ref().map(|i| &i.connection_id)
+                != information.as_ref().map(|i| &i.connection_id)
+            || entry.device.information == information
+        {
+            return;
+        }
+        entry.device.information = information;
+        let device = entry.device.clone();
+        state.reconcile_voice_route();
+        state.emit("device.changed", json!(device));
+    }
+
     pub(super) async fn disconnected(&self, id: &str) {
         let mut state = self.state.lock().await;
         let entry = state.devices.get_mut(id).unwrap();
@@ -83,7 +152,9 @@ impl Runtime {
             || entry.document.readback.is_some();
         entry.device.clear("disconnected");
         entry.lighting_supported = false;
+        entry.readback_supported = false;
         let device = entry.device.clone();
+        state.reconcile_voice_route();
         if changed {
             if state.hooks.preferences.device_id.as_deref() == Some(id) {
                 state.resume_hooks = state.hooks.preferences.enabled;
@@ -99,7 +170,9 @@ impl Runtime {
         let mut state = self.state.lock().await;
         let entry = state.devices.get_mut(id).unwrap();
         entry.device.clear("connecting");
+        entry.readback_supported = false;
         let device = entry.device.clone();
+        state.reconcile_voice_route();
         state.emit("device.changed", json!(device));
     }
 }

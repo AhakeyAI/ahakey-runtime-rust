@@ -81,7 +81,7 @@ Apple Silicon 示例，需要 Rust、Swift 和 macOS 自带的 `hdiutil`：
 
 ```sh
 MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release --target aarch64-apple-darwin
-swiftc -O -swift-version 5 -target arm64-apple-macosx13.0 native/macos/InputMonitor.swift -o target/aarch64-apple-darwin/release/ahakey-input-monitor
+swiftc -O -swift-version 5 -target arm64-apple-macosx13.0 -parse-as-library native/macos/InputMonitor.swift native/macos/HIDFunctionKeyBridge.swift -o target/aarch64-apple-darwin/release/ahakey-input-monitor
 python3 -B scripts/package-runtime.py --target aarch64-apple-darwin --label local-test
 python3 -B scripts/verify-installer.py --target aarch64-apple-darwin --installer dist/ahakey-runtime-local-test-aarch64-apple-darwin.dmg --binary-dir target/aarch64-apple-darwin/release
 ```

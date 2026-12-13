@@ -38,6 +38,22 @@ impl Runtime {
         self.accept(request.into(), false).await
     }
     pub(super) async fn execute_apply(&self, hardware: &mut dyn Hardware, request: &Mutation) {
+        if let Mutation::VoiceHandoff(edit) = request {
+            self.execute_voice_handoff(hardware, edit).await;
+            return;
+        }
+        if let Mutation::VoiceInitialization(edit) = request {
+            self.execute_voice_initialization(hardware, edit).await;
+            return;
+        }
+        if let Mutation::Lever(lever) = request {
+            self.execute_lever(hardware, lever).await;
+            return;
+        }
+        if let Mutation::OledEdit(edit) = request {
+            self.execute_oled_edit(hardware, edit, false).await;
+            return;
+        }
         if let Mutation::Oled(upload) = request {
             self.execute_oled(hardware, upload, false).await;
             return;
@@ -52,7 +68,15 @@ impl Runtime {
                 self.finish_apply(request, Some(error), false).await;
                 return;
             }
-            Ok(None) => {}
+            Ok(None) => {
+                if matches!(request, Mutation::Keymap(keys) if keys.keys.iter().any(|key| key.baseline.is_some()))
+                    || matches!(request, Mutation::Patch(patch) if patch.brightness_baseline.is_some())
+                {
+                    self.finish_apply(request, Some(Error("UNSUPPORTED_CAPABILITY")), false)
+                        .await;
+                    return;
+                }
+            }
         }
         let id = request.device_id();
         let operation_id = request.operation_id();
@@ -60,7 +84,11 @@ impl Runtime {
             Mutation::Configuration(config) => hardware.configuration_commands(&config.changes),
             Mutation::Keymap(keys) => hardware.keymap_commands(keys),
             Mutation::Patch(patch) => hardware.patch_commands(patch),
-            Mutation::Oled(_) => unreachable!(),
+            Mutation::Oled(_)
+            | Mutation::OledEdit(_)
+            | Mutation::Lever(_)
+            | Mutation::VoiceInitialization(_)
+            | Mutation::VoiceHandoff(_) => unreachable!(),
         };
         {
             let mut state = self.state.lock().await;
@@ -140,6 +168,7 @@ impl Runtime {
         let id = request.device_id();
         let operation_id = request.operation_id();
         let mut state = self.state.lock().await;
+        let previous_voice_routes = state.journal.voice_routes.clone();
         if let Some(progress) = &mut state
             .journal
             .operations
@@ -172,6 +201,15 @@ impl Runtime {
             }
             state.invalidate(id);
         } else {
+            let verified_readback = state.journal.operations[operation_id]
+                .operation
+                .configuration_progress
+                .as_ref()
+                .is_some_and(|progress| {
+                    progress.save_acknowledged
+                        && progress.fields_total > 0
+                        && progress.fields_verified == progress.fields_total
+                });
             let entry = state.devices.get_mut(id).unwrap();
             match request {
                 Mutation::Configuration(request) => {
@@ -196,6 +234,9 @@ impl Runtime {
                                     k.role == crate::configuration::ROLES[binding.index as usize]
                                 }) {
                                     key.action = binding.action.clone();
+                                    if let Some(description) = &binding.description {
+                                        key.description = description.clone();
+                                    }
                                 }
                             }
                         } else {
@@ -203,15 +244,44 @@ impl Runtime {
                         }
                     }
                 }
-                Mutation::Oled(_) => unreachable!(),
+                Mutation::Oled(_)
+                | Mutation::OledEdit(_)
+                | Mutation::Lever(_)
+                | Mutation::VoiceInitialization(_)
+                | Mutation::VoiceHandoff(_) => unreachable!(),
             }
-            entry.document.readback = None;
+            if !verified_readback {
+                entry.document.readback = None;
+            }
             entry.document.read = None;
             entry.document.base_token = Uuid::new_v4().to_string();
             if let Some(config) = entry.document.configuration.clone() {
                 state.journal.configurations.insert(id.to_owned(), config);
             } else {
                 state.journal.configurations.remove(id);
+            }
+            if let Mutation::Keymap(keys) = request {
+                if let Some(edit) = &keys.voice {
+                    state
+                        .journal
+                        .voice_routes
+                        .entry(id.into())
+                        .or_default()
+                        .insert(
+                            keys.mode,
+                            crate::voice::routes::Applied {
+                                settings: edit.settings.clone(),
+                                action: keys.keys[0].action.clone(),
+                            },
+                        );
+                } else if let Some(key) = keys.keys.iter().find(|key| key.index == 0)
+                    && let Some(modes) = state.journal.voice_routes.get_mut(id)
+                    && let Some(previous) = modes.get_mut(&keys.mode)
+                    && previous.action != key.action
+                {
+                    previous.action = key.action.clone();
+                    previous.settings.preset = crate::voice::routes::Preset::Custom;
+                }
             }
             let operation = &mut state
                 .journal
@@ -224,6 +294,7 @@ impl Runtime {
             operation.progress = 1.0;
         }
         if self.storage.save(&state.journal).await.is_err() {
+            state.journal.voice_routes = previous_voice_routes;
             state.storage_healthy = false;
             let resumable = state.journal.operations[operation_id]
                 .configuration_transaction

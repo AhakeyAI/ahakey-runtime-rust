@@ -113,7 +113,7 @@ fn status_frames_preserve_unknown_fields_and_reject_malformed_envelopes() {
     let bytes = [0xaa, 0xbb, 0, 82, 50, 1, 0, 3, 6, 0, 60, 0xcc, 0xdd];
     let state = X1State::from_bytes(&bytes).unwrap().0;
     assert_eq!(state.battery, Some(82));
-    assert_eq!(state.lever, Some("automatic"));
+    assert_eq!(state.lever_position, Some(0));
     assert_eq!(state.brightness, Some(60));
     assert_eq!(state.work_mode, 3);
     let mut unknown = bytes;
@@ -122,7 +122,7 @@ fn status_frames_preserve_unknown_fields_and_reject_malformed_envelopes() {
     unknown[10] = 0;
     let state = X1State::from_bytes(&unknown).unwrap().0;
     assert_eq!(state.battery, None);
-    assert_eq!(state.lever, None);
+    assert_eq!(state.lever_position, None);
     assert_eq!(state.brightness, None);
     for length in 0..12 {
         assert!(X1State::from_bytes(&bytes[..length]).is_none());

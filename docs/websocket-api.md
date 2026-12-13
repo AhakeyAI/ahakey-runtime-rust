@@ -2,7 +2,7 @@
 
 适用于通过本机 Runtime 开发桌面应用、CLI 或桌面 WebView 应用的开发者。当前协议为 **1.0**，Runtime 包版本为 **0.1.0**。应用通过 WebSocket 管理连接、订阅状态、写入配置及查询操作结果；BLE 连接与硬件命令由 Runtime 统一处理。
 
-本参考覆盖当前实现的全部 17 个 RPC 方法和 7 类状态事件，包括初版契约之后增加的 `keymap.apply`、输入监听和 [OLED 上传扩展](oled-api.md)。另有连接内文件传输确认通知。示例中的设备 ID、token、baseToken、instanceId 和 subscriptionId 均为占位值，实际值必须从当前连接取得。
+本参考描述基础 RPC 方法与状态事件；扩展能力以 `runtime.hello.methods` 和对应专题文档为准，包括初版契约之后增加的 `keymap.apply`、输入监听和 [OLED 上传扩展](oled-api.md)。另有连接内文件传输确认通知。示例中的设备 ID、token、baseToken、instanceId 和 subscriptionId 均为占位值，实际值必须从当前连接取得。
 
 ## 目录
 
@@ -116,6 +116,7 @@ Unix 上 discovery 父目录必须为私有目录（通常 `0700`），文件以
 | `runtime.subscribe` | `topics: ["state"]`, `cursor: null` | `subscriptionId`, `snapshot` | 快照及后续事件的原子订阅已建立 |
 | `device.connect` | `deviceId` | `{}` | 连接任务已入队 |
 | `device.disconnect` | `deviceId` | `{}` | 断开任务已入队 |
+| `device.scan` | `{}` | `DeviceScan` | 请求重新搜索；通过 `discovery.changed` 观察结果 |
 | `configuration.get` | `deviceId` | 配置文档 | 返回 Runtime 当前已知基线与显式读取状态 |
 | `configuration.read` | `deviceId` | 读取状态 | 受理完整设备读回任务，立即返回 |
 | `configuration.apply` | 操作 ID、设备、基线、范围、配置 | `operationId`, `status` | 操作已受理或返回同 ID 的已有状态 |
@@ -208,6 +209,24 @@ Unix 上 discovery 父目录必须为私有目录（通常 `0700`），文件以
 
 ## 设备连接控制
 
+### device.scan 与持续发现
+
+真实 BLE 模式持续发现匹配服务和名称的键盘，后台搜索失败不移除已登记设备。每轮完成后等待 10 秒；主动扫描收集窗口为 3 秒，整轮上限 12 秒，停止扫描清理上限 3 秒。`--device-id` 仅允许登记指定身份；`--initialize` 仍只对明确指定设备执行一次初始化。模拟模式不启动 BLE 发现。
+
+认证后发送 `{"jsonrpc":"2.0","id":"scan","method":"device.scan","params":{}}` 请求新一轮搜索。参数必须是空对象。请求立即返回当前 `DeviceScan`，并唤醒发现任务；当前扫描期间的多次请求合并为随后一轮，不建立持久操作，也没有 `operationId`。返回当前状态不代表已找到新设备。
+
+`runtime.subscribe.snapshot.discovery` 和 `discovery.changed` 事件的 `data` 使用同一结构：
+
+```json
+{"status":"waiting","lastScanAtMs":1796688000000,"errorCode":null,"selectedDeviceId":null}
+```
+
+`status` 为 `inactive`（本模式不运行发现）、`scanning`、`waiting` 或 `error`。`lastScanAtMs` 是最近一次尝试结束的时间，失败也更新，扫描中保留前次时间；它不是键盘在线时间。`selectedDeviceId` 是可选的 CLI 过滤条件，和 Studio 当前编辑设备、语音 HID 设备、Hook 绑定分别独立。旧 Runtime 可以不提供此字段，客户端先检查 hello 方法目录。
+
+未认证返回 `PERMISSION_DENIED`；非空/非对象参数返回 `INVALID_PARAMS`；未启用发现返回 `UNSUPPORTED_CAPABILITY`；停止中的 Runtime 返回 `RUNTIME_STOPPING`。平台失败或扫描超时通过 `discovery.changed` 的 `errorCode` 报告（`BLUETOOTH_UNAVAILABLE` / `BLUETOOTH_SCAN_TIMEOUT`），随后继续尝试。
+
+新设备通过完整 `device.changed` 加入列表。重复发现不会替换 worker、重置配置基线或重连已被用户明确断开的设备；新身份不能仅按同名设备继承草稿。界面切换编辑目标不改变语音或审批绑定。
+
 ### device.connect 和 device.disconnect
 
 ```json
@@ -227,7 +246,7 @@ Unix 上 discovery 父目录必须为私有目录（通常 `0700`），文件以
 
 设备发现后默认尝试连接；意外断线后约每 3 秒重试。显式 `device.disconnect` 会关闭该设备的自动重连意图，直到调用 `device.connect`。连接失败可能经历反复的 `connecting` / `disconnected`，没有单独的连接失败 Operation。设备写入或控制任务占用 worker 时，其他变更可能返回 `BUSY`。
 
-`device.connect` 的设备 ID 必须来自 Runtime 已登记设备列表；它不是按任意蓝牙地址添加设备的接口。当前进程自动选择一台 X1，可通过启动参数 `--device-id` 指定。
+`device.connect` 的设备 ID 必须来自 Runtime 已登记设备列表；它不是按任意蓝牙地址添加设备的接口。当前进程持续发现并登记匹配的 X1，每台设备使用独立 worker；可通过启动参数 `--device-id` 将发现限制为指定设备。
 
 ## 读取与写入配置
 
@@ -249,31 +268,54 @@ Runtime 以 [Fireware-harness `076382b`](https://github.com/AhakeyAI/AhaKey-X1-h
 
 受理要求设备 ready 且未被其他任务占用，否则返回 `DEVICE_NOT_READY` / `BUSY`。受理后原基线失效，`configuration` 为 null，`readback` 缺省，新的 `baseToken` 使旧写入失效。此时允许 `configuration.get` 查询 `read` 字段；设备写入、OLED 查询及连接控制仍互斥。`configuration.invalidated` / `configuration.changed` 提示客户端重新取得文档。
 
-`read.status` 为 reading / completed / failed；`attempt` 为 0–3，`maxAttempts` 为 3。每次尝试包含设备读回和状态一致性检查；传输失败先断开，下次尝试重新连接。总共最多三次，每次最多 65 秒（包含必要的重新连接），间隔 300/600ms；不支持读回立即失败。成功时原子公布配置和新 token；失败时字段仍未知，`errorCode` 给出原因，用户可再次请求读取。
+新请求同时返回 `requestId`，用于关联本次读取。`read.status` 为 reading / completed / failed；`attempt` 为 0–3，`maxAttempts` 为 3。每次尝试包含设备读回和状态一致性检查；传输失败先断开，下次尝试重新连接。总共最多三次，每次最多 65 秒（包含必要的重新连接），间隔 300/600ms；不支持读回立即失败。成功时原子公布配置和新 token；失败时字段仍未知，`errorCode` 给出原因，用户可再次请求读取。
 
 读取不占用持久化写入 Operation ID。退出 Studio 不取消任务；重新进入后用 `configuration.get` 查询当前读取。Runtime 重启不恢复读取状态，按正常连接流程重新建立设备基线。响应丢失后先查询 `configuration.get`，不要自动重发 `configuration.read`。读取成功只证明设备当前可观察值，不证明 Flash 保存或断电保留。MockX1 未实现硬件读回，因此返回 failed / UNSUPPORTED_CONFIGURATION；它的默认缓存不能充当硬件证据。
 
+### configuration.readComponent
+
+只读取当前编辑或刷新所需的组件，参数必须是 `{deviceId,target}`：
+
+```json
+{"deviceId":"x1-DEVICE_ID","target":{"type":"key","mode":2,"index":3}}
+```
+
+目标支持 `{type:"brightness"}`、`{type:"key",mode:0..3,index:0..3}` 和 `{type:"lights",mode:0..3}`，多余字段与越界地址返回 `INVALID_PARAMS`。在 hello 方法目录中检查 `configuration.readComponent`；旧 Runtime 使用原完整读取接口。
+
+接口立即返回 `ConfigurationRead`：`requestId` 为不透明读取凭据，`target` 是本次目标，`maxAttempts` 为 1。任务仍通过每设备串行 worker 执行，受理条件为 ready 且未忙；读取和状态核对总上限 14 秒。配置事件提示客户端通过 `configuration.get` 取得结果。等待某次读取时必须同时核对设备、连接代际、`read.requestId`；后续读取不能替代旧请求，响应丢失后查询凭据，不自动重新发硬件读取。
+
+受理立即使原 baseToken 失效，并只清除本次目标的旧观察值；其他组件的读回和本地草稿保留。成功后只合并目标字段。明确不支持会结束读取，保留其他组件；传输超时、断连或异常帧仍是读取失败，不能转换为“不支持”并放宽写入。连接失效会清除该设备的全部连接事实。
+
+ModelX1 单键读取只发固件标识与该键查询；亮度同样不读取按键或灯效。单模式灯效只查询该模式。普通完整读回仍查询全部目标，但某项收到旧固件的通用 ACK 时，仅将该组件标为不支持，不丢弃其他结构化结果。
+
+`information.capabilities.fields` 以 `brightness`、`key:<mode>:<index>`、`lights:<mode>` 分别记录 `supported` / `unsupported` / `unknown`，只属于当前连接。查询协议可用不代表其中每个动作都能表示；宏超限、未知动作和非 ASCII 描述仍保留原始结果与未知字段。总体 `configurationReadback` 不能替代逐组件判断，也不是签名固件目录证明。
+
+Studio 在单键或亮度进入“修改”前完成这次组件读取，之后冻结编辑基线；刷新保留已有脏草稿和它的旧基线。切组件、断连、重连或另一次读取替换凭据时，不使用迟到结果进入编辑。已确认不支持读回时，沿用对应组件的明确兼容覆盖流程。
+
+配置保存的预检、保存前核对和保存后核对都按实际写入字段选择查询。混合能力逐字段保存验证要求：已观察字段必须核对，明确不可读字段只记 ACK；`fieldsVerified` 不能因此计为全部字段。显式初始化保留这种区别。恢复未知结果时仍须重新核对全部目标，不能因旧 ACK 跳过不可验证的字段并自动重放。
+
 ### configuration.get 的 readback 扩展
 
-没有完成读回、固件不支持、断连、基线失效或成功写入后，`readback` 字段省略。新客户端应兼容缺失；旧客户端可忽略新增字段。`readback` 不进入持久操作日志。
+没有完成读回、固件不支持、断连或基线失效时，`readback` 字段省略。新客户端应兼容缺失；成功保存并核验后返回新的读回，只有 ACK 证据时清除旧读回。整份 `readback` 不进入持久操作日志，事务仅保存恢复所需的目标基线及未修改 Voice 模式的保护基线。
 
 | 字段路径 | 内容 |
 | --- | --- |
-| `readback.device.brightnessPercent` | 设备当前亮度 `0..100`；SDK 可设置为 0，完整配置写入仍要求 `1..100` |
+| `readback.device.brightnessPercent` | 设备当前亮度 `0..100` 或 `null`（未观察/不支持）；SDK 可设置为 0，完整配置写入仍要求 `1..100` |
 | `readback.device.taskLightMode` | `null`；当前固件的 `0x98` 为只设置接口，不能查询 |
-| `readback.modes` | 四个模式，模式编号 `0..3` |
-| `readback.modes[].keys` | 每模式四个角色 |
+| `readback.modes` | 已观察的模式，可为子集；模式编号 `0..3` |
+| `readback.modes[].keys` | 已观察的角色，可为子集；缺少的角色不表示禁用 |
 | `readback.modes[].keys[].role` | `voice`, `approve`, `reject`, `submit` |
 | `readback.modes[].keys[].action` | 已解码 Action；现有 Action 无法表达时为 `null`，不是 disabled |
 | `readback.modes[].keys[].description` | 固件读回的 ASCII 描述；非 ASCII 或读取失败时为 `null` |
 | `readback.modes[].keys[].rawBinding` | 读取成功时补零至长度 100：第 0 字节 subtype，第 1 字节为 payload 长度；读取失败时为 `[]` |
+| `readback.modes[].keys[].voiceRoute` | 可选，当前连接经 CRC 核验的 102 字节 K1 真实路由；Consumer 在 `rawBinding` 的空投影不表示禁用 |
 | `readback.modes[].keys[].rawDescription` | 成功时返回去掉尾部空格/零字节的原始描述字节；读取失败时省略 |
 | `readback.modes[].keys[].readStatus` | 固件状态：`0` 成功、`2` 越界/不支持的保存类型、`3` 数据超过单帧上限；2/3 不包含地址回显 |
 | `readback.modes[].lights` | 每模式九种 `{state,effect}` 映射，名称与 Configuration 相同 |
 
 键索引与角色对应关系为 `0=voice`、`1=approve`、`2=reject`、`3=submit`。raw-F18 固件的物理 Voice Key 固定输出 F18，保存的绑定不等于该键的实际输出行为。
 
-readback 是连接期间读取到的设备内容。成功写入后清除旧 readback，界面使用本次 Operation 结果确认写入；下一次连接会重新读回。应用不能把 readback 原样作为 configuration.apply 的 changes，也不能将未知描述显示为设备上的空描述。
+readback 是连接期间读取到的设备内容。保存后的新读回与本次 Operation 共同确认结果；下一次连接会重新读回。应用不能把 readback 原样作为 configuration.apply 的 changes，也不能将未知描述显示为设备上的空描述。
 
 ### configuration.apply
 
@@ -553,6 +595,16 @@ successSweep blueThinking lowBattery chargingFlow approvalWait
 
 ### Action 和 MacroStep
 
+Voice 专用 Consumer 动作：
+
+```json
+{"type": "consumer", "usage": 207}
+```
+
+`usage` 为 `1..1023` 的整数 Consumer 页码值，207 表示系统听写；仅 `role: "voice"` / index 0 可用。Studio 仅在当前连接 `information.capabilities.consumerRoutes` 为 `supported` 时提供此选项；Runtime 同样检查能力。Consumer 直接交给 macOS，不触发 F18 录音。完整定义见 [schema](../contracts/runtime-v1/schema.json) 和 [Voice 改键](keymap-api.md#voice--consumer-能力与保存)。Action 联合类型新增成员须使用匹配的 Runtime/Studio 版本发布，旧客户端不能自动理解新类型。
+
+支持 `voice.routes` 的 Runtime 可通过 `keymap.edit.voice` 同时提交宿主预设和冻结策略基线。快照及 `voice.changed` 暴露已保存 routes、当前 appliedRoute 与 fnMapping 回执；`operation.voiceConflict` 返回策略冲突当前值。严格类型见 schema 的 `KeymapEdit`、`VoiceRouteEdit`、`VoiceRouteConflict`；生命周期见[语音预设与 Fn](voice-and-hooks.md#设备与模式的宿主预设)。
+
 禁用动作：
 
 ```json
@@ -794,3 +846,13 @@ process.once('SIGINT', () => ws.close());
 ## 语音与 AI 编程联动扩展
 
 新增 `voice.get/configure/control` 与 `hooks.get/configure/event/poll/decide/select`。快照可包含 `voice`、`hooks`，通过 `voice.changed`、`hooks.changed` 推送完整状态。具体参数、原生组件构建、工具接入与验收边界见 [语音与 Hook 集成](voice-and-hooks.md)。
+
+
+### AhaType 扩展
+
+`ahatype.get` / `ahatype.control` 与 `ahatype.changed` 提供账户和文字整理状态，完整快照新增 `ahatype`。语音状态新增 `processing`、`processingError` 和 `supportsProcessedText`。请求、账户行为和 8 秒处理截止见 [语音与 AhaType 契约](voice-and-hooks.md#ahatype-账户与文字整理)。
+
+
+## voice.initialize
+
+四模式固件初始化使用严格的 `prepare` / `initialize` / `verify` 请求，受理返回持久化 `Operation`，通过 `operation.changed` 推送进度与四模式读回回执。`verify` 仅核对原操作，不发布写入。连接和恢复状态守卫、调用示例及错误码见 [四模式固件初始化](voice-and-hooks.md#四模式固件初始化)；类型见 `schema.json` 的 `VoiceInitializationRequest`、`VoiceInitializationPreview` 与 `VoiceInitializationStatus`。

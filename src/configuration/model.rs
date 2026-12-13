@@ -76,6 +76,10 @@ pub struct Light {
     deny_unknown_fields
 )]
 pub enum Action {
+    /// HID Consumer usage, available only through the dedicated Voice route.
+    Consumer {
+        usage: u16,
+    },
     Disabled {},
     Shortcut {
         modifiers: Vec<String>,
@@ -134,7 +138,8 @@ impl Configuration {
                 {
                     return Err(invalid());
                 }
-                key.action.validate()?;
+                key.action
+                    .validate_key(if key.role == "voice" { 0 } else { 1 })?;
             }
             for light in &mode.lights {
                 if !STATES.contains(&light.state.as_str())
@@ -176,9 +181,18 @@ impl Configuration {
 }
 
 impl Action {
+    pub fn validate_key(&self, index: u8) -> Result<()> {
+        self.validate()?;
+        if index != 0 && matches!(self, Self::Consumer { .. }) {
+            return Err(Error("INVALID_PARAMS"));
+        }
+        Ok(())
+    }
     pub fn validate(&self) -> Result<()> {
         let invalid = || Error("INVALID_PARAMS");
         match self {
+            Action::Consumer { usage } if !(1..=0x3ff).contains(usage) => return Err(invalid()),
+            Action::Consumer { .. } => {}
             Action::Disabled {} => {}
             Action::Shortcut { modifiers, .. } => {
                 if !unique(modifiers.iter())

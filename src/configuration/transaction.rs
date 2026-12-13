@@ -18,6 +18,8 @@ pub struct Group {
 }
 #[derive(Clone, Debug)]
 pub struct Plan {
+    /// Untouched K1 modes protected by the same journaled transaction.
+    pub voice_guard_modes: Vec<u8>,
     pub groups: Vec<Group>,
     pub save: Vec<u8>,
 }
@@ -28,6 +30,10 @@ pub struct Checkpoint {
     pub in_flight: Option<usize>,
     pub save_acknowledged: bool,
     pub readback_required: bool,
+    #[serde(default)]
+    pub verify_fields: Vec<bool>,
+    #[serde(default)]
+    pub voice_guard_values: Option<Vec<Vec<u8>>>,
 }
 pub fn lights_value(lights: &[super::Light]) -> Value {
     json!(
@@ -40,7 +46,7 @@ pub fn lights_value(lights: &[super::Light]) -> Value {
 impl Field {
     pub fn observe(&self, readback: &ConfigurationReadback) -> Option<Value> {
         if matches!(self, Self::Brightness) {
-            return Some(json!(readback.device.brightness_percent));
+            return readback.device.brightness_percent.map(|value| json!(value));
         }
         let mode = match self {
             Self::Action(m, _) | Self::Description(m, _) | Self::Lights(m) => *m,
@@ -73,4 +79,20 @@ impl Field {
             _ => None,
         }
     }
+}
+
+pub fn voice_guards(read: &ConfigurationReadback, modes: &[u8]) -> Option<Vec<Vec<u8>>> {
+    modes
+        .iter()
+        .map(|mode| {
+            let key = read
+                .modes
+                .iter()
+                .find(|m| m.mode == *mode)?
+                .keys
+                .iter()
+                .find(|k| k.role == "voice")?;
+            key.voice_route.clone().filter(|bytes| bytes.len() == 102)
+        })
+        .collect()
 }

@@ -9,6 +9,10 @@ pub enum Mutation {
     Keymap(KeymapApply),
     Patch(crate::configuration::patch::ConfigurationPatch),
     Oled(crate::oled::Upload),
+    OledEdit(crate::oled::Edit),
+    Lever(crate::ahakey::lever::Edit),
+    VoiceInitialization(crate::voice::initialization::Edit),
+    VoiceHandoff(crate::voice::handoff::Edit),
 }
 impl From<Apply> for Mutation {
     fn from(value: Apply) -> Self {
@@ -32,6 +36,10 @@ impl Mutation {
             Self::Keymap(r) => &r.operation_id,
             Self::Patch(r) => &r.operation_id,
             Self::Oled(r) => &r.operation_id,
+            Self::OledEdit(r) => &r.operation_id,
+            Self::Lever(r) => &r.operation_id,
+            Self::VoiceInitialization(r) => &r.operation_id,
+            Self::VoiceHandoff(r) => &r.operation_id,
         }
     }
     pub fn device_id(&self) -> &str {
@@ -40,6 +48,10 @@ impl Mutation {
             Self::Keymap(r) => &r.device_id,
             Self::Patch(r) => &r.device_id,
             Self::Oled(r) => &r.device_id,
+            Self::OledEdit(r) => &r.device_id,
+            Self::Lever(r) => &r.device_id,
+            Self::VoiceInitialization(r) => &r.device_id,
+            Self::VoiceHandoff(r) => &r.device_id,
         }
     }
     pub fn base_token(&self) -> &str {
@@ -48,6 +60,10 @@ impl Mutation {
             Self::Keymap(r) => &r.base_token,
             Self::Patch(r) => &r.base_token,
             Self::Oled(r) => &r.base_token,
+            Self::OledEdit(r) => &r.base_token,
+            Self::Lever(r) => &r.connection_id,
+            Self::VoiceInitialization(r) => &r.connection_id,
+            Self::VoiceHandoff(r) => &r.connection_id,
         }
     }
     pub fn validate(&self) -> Result<()> {
@@ -56,6 +72,10 @@ impl Mutation {
             Self::Keymap(r) => r.validate(),
             Self::Patch(r) => r.validate(),
             Self::Oled(r) => r.validate(),
+            Self::OledEdit(r) => r.validate(),
+            Self::Lever(r) => r.validate(),
+            Self::VoiceInitialization(r) => r.validate(),
+            Self::VoiceHandoff(r) => r.validate(),
         }
     }
     pub fn canonicalize(&mut self) {
@@ -63,7 +83,11 @@ impl Mutation {
             Self::Configuration(r) => r.canonicalize(),
             Self::Keymap(r) => r.canonicalize(),
             Self::Patch(r) => r.canonicalize(),
-            Self::Oled(_) => {}
+            Self::OledEdit(r) => r.canonicalize(),
+            Self::Oled(_)
+            | Self::Lever(_)
+            | Self::VoiceInitialization(_)
+            | Self::VoiceHandoff(_) => {}
         }
     }
 }
@@ -71,6 +95,10 @@ impl Mutation {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Operation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_initialization: Option<crate::voice::initialization::Status>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_handoff: Option<crate::voice::handoff::Status>,
     pub operation_id: String,
     pub device_id: String,
     pub status: String,
@@ -79,6 +107,20 @@ pub struct Operation {
     pub error_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub configuration_progress: Option<ConfigurationProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keymap_conflict: Option<crate::configuration::keymap::KeyConflict>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_conflict: Option<crate::voice::routes::Conflict>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brightness_conflict: Option<crate::configuration::patch::BrightnessConflict>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lever_conflict: Option<crate::ahakey::lever::Conflict>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lever_receipt: Option<crate::ahakey::lever::Receipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oled_conflict: Option<crate::oled::Conflict>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub oled_receipts: Vec<crate::oled::Receipt>,
 }
 impl Operation {
     pub fn terminal(&self) -> bool {

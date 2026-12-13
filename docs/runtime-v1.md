@@ -23,6 +23,9 @@ X1 保存 Adapter 强引用（macOS Peripheral 内部依赖弱引用）、Periph
 
 连接期间优先处理 BLE 通知：`0x9B` 模式通知更新工作模式，`0x00` 完整状态通知更新电量/拨杆/亮度；蓝牙断线或服务变化事件使会话失效。部分固件不主动推送拨杆变化，因此真实设备空闲时每 100 毫秒查询一次 `0x00` 状态帧，不重复读取完整配置。查询复用同一 worker，已排队任务优先，写入或完整读取期间不会插入状态查询。首次连接和亮度写入后仍查询状态。等待命令 ACK 时收到的状态变化保留到 worker 继续处理；模式通知的单字节 sequence 可回绕，按 BLE 有序交付处理。断连后每 3 秒重试连接，并重新读回设备配置。
 
+新字段 `Device.leverPosition` 保留物理上／下档；`Device.lever` 仅表示已核对的绑定动作。`lever.get` 在唯一设备 worker 内读取两档绑定，结果通过设备事件同步，自动审批还会重新查询。见 [拨杆读回契约](ble-integration-guide.md#97-拨杆位置与绑定读取)。
+
+
 当前前端只使用第一台设备，因此自动发现固定选定一台 X1。匹配沿用已有 X1 服务和名称前缀 `ahakey` / `vibe code`；未来不同型号需要更精确的型号识别。`--device-id` 选择精确平台 ID，初始化必须指定它。
 
 ## API
@@ -30,11 +33,15 @@ X1 保存 Adapter 强引用（macOS Peripheral 内部依赖弱引用）、Periph
 | 方法 | 行为 |
 | --- | --- |
 | `runtime.hello` | token 认证、协议 1.0、实例 ID、实际方法列表 |
+| `ahatype.get` / `ahatype.control` | 账户状态、登录注册、总开关、切换账号、兑换券与订阅订单；详见 [AhaType 契约](voice-and-hooks.md#ahatype-账户与文字整理) |
 | `runtime.subscribe` | `topics:["state"]` / `cursor:null`，原子注册并返回完整快照 |
+| `voice.setup` | 四模式宿主方案 prepare/apply/activate；确认与启用分别核对连接及方案，详见 [首次使用](voice-and-hooks.md#首次使用读取确认与启用) |
+| `voice.initialize` | 读取固件初始化方案、确认四模式发布、只读核对结果；操作持久化到 journal，详见 [固件初始化](voice-and-hooks.md#四模式固件初始化) |
 | `configuration.get` | 当前设备基线或 `configuration:null` |
 | `configuration.apply` | 校验、幂等检查、设备预留、持久化，返回 accepted 后异步执行 |
 | `operation.get` | 获取已受理操作，供丢失响应或重连恢复 |
 | `device.connect` / `device.disconnect` | 入队后立即返回；通过完整 device.changed 表示结果 |
+| `device.scan` | 重新搜索，返回当前发现状态；结果通过 discovery.changed 发布，不修改已登记设备的连接意图 |
 
 一个 WebSocket 文本消息一个 JSON-RPC 2.0 对象；字符串 id，camelCase 字段，内部 type 标签动作。拒绝 batch、二进制业务消息以及修改请求未知字段；JSON-RPC 通知不产生响应或设备变更。读取响应保留扩展空间。
 
@@ -79,7 +86,7 @@ SIGINT/SIGTERM 停止接受 IPC、移除 discovery、停止发现，给已受理
 
 ## 限制与错误
 
-单消息 1 MiB、最多 16 个客户端、握手及认证 10 秒、发送 5 秒；每设备一个在途操作、容量 1 的 worker 队列、256 条全局事件缓存、128 条持久操作记录。不实现游标重放、通用取消接口、预览、Hook、语音、刷机、自动安装或系统启动项。OLED 文件接收、设备上传和专用暂停/继续已通过扩展提供，见下文。
+单消息 1 MiB、最多 16 个客户端、握手及认证 10 秒、发送 5 秒；每设备一个在途操作、容量 1 的 worker 队列、256 条全局事件缓存、128 条持久操作记录。不实现游标重放、通用取消接口、刷机、自动安装或系统启动项。语音、Hook 和 AhaType 由 [语音与联动扩展](voice-and-hooks.md) 提供；OLED 文件接收、设备上传和专用暂停/继续见下文。
 
 稳定错误码包括 INVALID_PARAMS、INCOMPLETE_WRITE_GROUP、PERMISSION_DENIED、PROTOCOL_MISMATCH、DEVICE_NOT_FOUND、DEVICE_NOT_READY、BUSY、BASE_CONFLICT、UNSUPPORTED_CAPABILITY、OPERATION_ID_CONFLICT、OPERATION_NOT_FOUND、DEVICE_TIMEOUT、DEVICE_DISCONNECTED、DEVICE_REJECTED、STORAGE_ERROR、RUNTIME_RESTARTED。受理前返回 JSON-RPC error；受理后通过 Operation 保存硬件失败。运行中 storage 错误不自动重试硬件写入。
 
@@ -126,3 +133,24 @@ catalog 是身份信息，实际结构化回复才能证明支持查询。通用
 当前增加 resource.begin/finish/abort、OLED 元数据与图片上传，以及 OLED 专用暂停/继续。文件经 WebSocket 二进制块传至本地资源库；图片解码在后台线程，设备操作复用现有唯一 worker 与持久 journal。协议、能力识别、资源范围、暂停恢复及验证边界见 [OLED API](oled-api.md)。OLED 受理中/执行中的操作在进程重启后变为 paused/unknown，保留资源供用户主动继续，不会自动写入。
 
 按功能重构后的文件定位见 [代码目录说明](code-layout.md)；原有 Rust 导入路径和 WebSocket 消息保持兼容。
+
+
+### LCD component edits
+
+`oled.edit` accepts an operation ID, device ID, current configuration base token and one to four `items`. Each item contains a target, immutable prepared `resourceId`, and the exact `{profile, entry}` metadata frozen when editing began. Targets must be distinct and belong to one single-task mode (default plus three states) or the shared multi-task group. The legacy `oled.upload` contract remains available for existing clients.
+
+The worker reads all proposed targets before writing, rejects changed baselines with `OLED_CONFLICT` and `oledConflict.current`, and checks each target again immediately before BEGIN. A reviewed overwrite is a new proposal with the explicitly reviewed metadata; it is compared again. A no-op target is still checked against its editing baseline.
+
+`operation.changed` and `operation.get` include durable `oledReceipts`, one per verified slot, containing `{resourceId, baseline}`. Partial failure preserves earlier receipts. Clients clear only matching device/slot/resource/draft revisions; completed status alone is insufficient. Thumbnail provenance must match the current device, target, profile and verified resource metadata.
+
+Pause retains the original proposal. Explicit resume reads all targets first, skips resources already verified on the device (including a lost COMMIT ACK), and rejects external changes to previously confirmed slots. Unknown writes are journaled before BEGIN; restart never blindly replays them. A persistent firmware writing state returns `RESOURCE_RECOVERY_PENDING` for recovery rather than starting another transfer. Receipts establish resource storage, not display-mode activation or power-loss persistence.
+
+`resource.limitFrames` accepts `{resourceId, maxFrames}` with a limit of 1–12 and returns a prepared resource. It evenly samples whole frames, preserving the first and last when more than one is kept, and leaves the original resource unchanged. It performs no hardware operation. The Studio single-task completed artwork supplies its default slot through an eight-frame derived resource.
+
+## 持续发现与多设备选择
+
+BLE 发现任务在 Runtime 生命周期内持续运行，每台新设备登记独立 worker。快照的可选 `discovery` 与 `discovery.changed` 事件提供扫描状态；`device.scan` 合并手动重试请求。失败不清空已有设备，重复发现不重新初始化或改绑语音/审批，显式断开保持有效。完整字段、超时和兼容行为见 [发现契约](websocket-api.md#devicescan-与持续发现)。
+
+## 按组件读取与混合能力
+
+`configuration.readComponent` 提供按键、亮度和单模式灯效的受限读取，附带 `requestId` 与目标。组件读取最多一次、14 秒；原完整读取保留最多三次。部分旧查询不支持时保留其他组件观察值。每连接的 `capabilities.fields` 记录逐组件查询状态，配置事务只读取涉及的目标，逐字段记录验证要求并保留 ACK 与读回的区别。完整参数与兼容约定见 [组件读取](websocket-api.md#configurationreadcomponent)。

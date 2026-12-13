@@ -73,6 +73,8 @@ cargo run --locked
 
 Runtime 以远端 [Fireware-harness `076382b`](https://github.com/AhakeyAI/AhaKey-X1-hardware-source/tree/076382b2214289ac7bc1735d669d7de78730c4da) 为固件基准。通过 `0x9F` catalog 识别设备，使用 `0x87` 读取按键动作与描述、`0x88` 读取亮度和灯效。首次连接、重连和进程重启后自动读取，单轮采集完成后通过 `configuration.get.readback` 提供。
 
+catalog 作为设备诊断信息记录，不按固件版本白名单限制功能。配置读回与 OLED 资源分别通过结构化查询回复确认支持；已用 hw2 / 1.0.1 真机验证完整配置读回和资源元数据查询。
+
 所有可写字段均可读取且能表示时，Runtime 自动建立完整 `configuration` 基线；超长按键或不可表示的数据保留未知。读回不完整时仍可独立改键；需要显式建立完整基线时，提供**四个模式及全局亮度的完整配置**并指定设备：
 
 ```sh
@@ -130,6 +132,6 @@ python3 scripts/check-studio-client.py --studio '../AhaKey Studio'
 
 完整职责划分与文件定位见 [代码目录说明](docs/code-layout.md)。
 
-`configuration.patch` 支持独立修改亮度与指定键描述，不要求完整配置基线，不重写键位或灯效。见 [字段级接口与验证范围](docs/configuration-patch-api.md)。
+`configuration.patch` 支持独立修改亮度与指定键描述，不要求完整配置基线，不重写键位或灯效。见 [字段级接口与验证范围](docs/configuration-patch-api.md)。 Studio 的 `brightness.edit` 另外要求冻结编辑基线或明确的旧固件覆盖确认，提供写前冲突与写后读回结果。
 
 X1 配置任务支持按完整字段暂停、持久化恢复与核验后续写，见 [配置事务](docs/configuration-transactions.md)。

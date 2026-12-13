@@ -13,11 +13,7 @@ impl X1State {
             battery: (data[3] <= 100).then_some(data[3]),
             work_mode: data[7],
             light_mode: data[8],
-            lever: match data[9] {
-                0 => Some("automatic"),
-                1 => Some("manual"),
-                _ => None,
-            },
+            lever_position: (data[9] < 2).then_some(data[9]),
             brightness: if data.len() >= 13 && (1..=100).contains(&data[10]) {
                 Some(data[10])
             } else {

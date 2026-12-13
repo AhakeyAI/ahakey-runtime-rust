@@ -32,7 +32,7 @@ impl Hardware for KeyOnlyHardware {
             work_mode: 2,
             light_mode: 0,
             battery: Some(50),
-            lever: Some("manual"),
+            lever_position: Some(1),
             brightness: None,
         })
     }

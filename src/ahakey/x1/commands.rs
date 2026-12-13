@@ -21,11 +21,19 @@ fn key_frame(subtype: u8, mode: u8, index: u8, payload: &[u8]) -> Vec<u8> {
 /// Complete write groups, including clearing the mutually exclusive action layer.
 pub fn configuration_commands(config: &Configuration) -> Result<Vec<Vec<u8>>> {
     config.validate()?;
+    if config
+        .modes
+        .iter()
+        .flat_map(|m| &m.keys)
+        .any(|k| matches!(k.action, Action::Consumer { .. }))
+    {
+        return Err(crate::error::Error("UNSUPPORTED_CAPABILITY"));
+    }
     let mut commands = vec![frame(0x85, &[config.device.brightness_percent])];
     for mode in &config.modes {
         for key in &mode.keys {
             let index = ROLES.iter().position(|r| *r == key.role).unwrap() as u8;
-            commands.extend(action_commands(mode.mode, index, &key.action));
+            commands.extend(action_commands(mode.mode, index, &key.action)?);
             commands.push(key_frame(
                 0x75,
                 mode.mode,
@@ -44,9 +52,11 @@ pub fn configuration_commands(config: &Configuration) -> Result<Vec<Vec<u8>>> {
     Ok(commands)
 }
 
-fn action_commands(mode: u8, index: u8, action: &Action) -> Vec<Vec<u8>> {
+fn action_commands(mode: u8, index: u8, action: &Action) -> Result<Vec<Vec<u8>>> {
+    action.validate_key(index)?;
     let mut commands = Vec::new();
     let (subtype, payload) = match action {
+        Action::Consumer { usage } => return super::k1::consumer_commands(mode, *usage),
         Action::Disabled {} => (0x73, vec![]),
         Action::Shortcut {
             modifiers,
@@ -84,16 +94,31 @@ fn action_commands(mode: u8, index: u8, action: &Action) -> Vec<Vec<u8>> {
         &[],
     ));
     commands.push(key_frame(subtype, mode, index, &payload));
-    commands
+    Ok(commands)
 }
 
 pub fn keymap_commands(
     request: &crate::configuration::keymap::KeymapApply,
 ) -> Result<Vec<Vec<u8>>> {
     request.validate()?;
+    if request
+        .keys
+        .iter()
+        .any(|k| matches!(k.action, Action::Consumer { .. }))
+    {
+        return Err(crate::error::Error("UNSUPPORTED_CAPABILITY"));
+    }
     let mut commands = Vec::new();
     for key in &request.keys {
-        commands.extend(action_commands(request.mode, key.index, &key.action));
+        commands.extend(action_commands(request.mode, key.index, &key.action)?);
+        if let Some(description) = &key.description {
+            commands.push(key_frame(
+                0x75,
+                request.mode,
+                key.index,
+                description.as_bytes(),
+            ));
+        }
     }
     commands.push(frame(0x04, &[]));
     Ok(commands)
@@ -160,8 +185,20 @@ pub fn transaction_plan(
                 groups.push(Group {
                     field: Field::Action(keys.mode, key.index),
                     desired: json!(key.action),
-                    commands: action_commands(keys.mode, key.index, &key.action),
+                    commands: action_commands(keys.mode, key.index, &key.action)?,
                 });
+                if let Some(description) = &key.description {
+                    groups.push(Group {
+                        field: Field::Description(keys.mode, key.index),
+                        desired: json!(description),
+                        commands: vec![key_frame(
+                            0x75,
+                            keys.mode,
+                            key.index,
+                            description.as_bytes(),
+                        )],
+                    });
+                }
             }
         }
         Mutation::Configuration(config) => {
@@ -172,7 +209,7 @@ pub fn transaction_plan(
                     groups.push(Group {
                         field: Field::Action(mode.mode, index),
                         desired: json!(key.action),
-                        commands: action_commands(mode.mode, index, &key.action),
+                        commands: action_commands(mode.mode, index, &key.action)?,
                     });
                     groups.push(Group {
                         field: Field::Description(mode.mode, index),
@@ -208,9 +245,16 @@ pub fn transaction_plan(
                 });
             }
         }
-        Mutation::Oled(_) => return Err(crate::error::Error("UNSUPPORTED_CAPABILITY")),
+        Mutation::Oled(_)
+        | Mutation::OledEdit(_)
+        | Mutation::Lever(_)
+        | Mutation::VoiceInitialization(_)
+        | Mutation::VoiceHandoff(_) => {
+            return Err(crate::error::Error("UNSUPPORTED_CAPABILITY"));
+        }
     }
     Ok(Plan {
+        voice_guard_modes: vec![],
         groups,
         save: frame(0x04, &[]),
     })

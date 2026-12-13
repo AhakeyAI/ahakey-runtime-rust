@@ -1,4 +1,5 @@
 pub mod ahakey;
+pub mod cloud;
 pub mod configuration;
 pub mod debug;
 pub mod discovery;

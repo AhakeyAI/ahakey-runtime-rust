@@ -120,16 +120,29 @@ impl State {
         }
         if self.resume_voice
             && !self.voice.active()
-            && self.voice.view.microphone == "granted"
-            && self.voice.view.speech == "granted"
             && let Some(saved) = self.recovery.voice.clone()
+            && ((self.voice.view.microphone == "granted" && self.voice.view.speech == "granted")
+                || saved
+                    .preferences
+                    .device_id
+                    .as_deref()
+                    .and_then(|id| self.voice_route_context_for(id))
+                    .and_then(|context| {
+                        self.journal
+                            .voice_routes
+                            .get(&context.device_id)
+                            .and_then(|m| m.get(&context.mode))
+                    })
+                    .is_some_and(|r| r.settings.preset == crate::voice::routes::Preset::FnGlobe))
             && saved.preferences.enabled
             && let Some(id) = self.input_for_identity(saved.identity.as_deref())
         {
+            self.voice.reset_press();
             self.voice.view.preferences = saved.preferences;
             self.voice.view.preferences.input_device_id = Some(id);
             self.voice.view.error = None;
             self.resume_voice = false;
+            self.reconcile_voice_route();
             self.emit("voice.changed", json!(self.voice.view));
         }
         if self.resume_hooks

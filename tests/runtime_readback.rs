@@ -40,7 +40,7 @@ impl Hardware for ReadableDevice {
             work_mode: 0,
             light_mode: 0,
             battery: Some(82),
-            lever: Some("manual"),
+            lever_position: Some(1),
             brightness: Some(self.config.lock().unwrap().device.brightness_percent),
         })
     }
@@ -53,7 +53,7 @@ impl Hardware for ReadableDevice {
         let config = self.config.lock().unwrap().clone();
         Ok(Some(ConfigurationReadback {
             device: ReadbackDevice {
-                brightness_percent: config.device.brightness_percent,
+                brightness_percent: Some(config.device.brightness_percent),
                 task_light_mode: None,
             },
             modes: config
@@ -70,6 +70,8 @@ impl Hardware for ReadableDevice {
                             action: Some(key.action),
                             description: None,
                             raw_binding: vec![],
+                            voice_route: None,
+                            legacy_voice_state: None,
                             raw_description: None,
                             read_status: Some(0),
                         })
@@ -136,11 +138,14 @@ async fn readback_is_atomic_and_refreshes_after_reconnect_and_restart() {
     assert!(document.readback.is_none());
     let error = runtime
         .apply_keymap(KeymapApply {
+            voice: None,
             operation_id: "during-readback".into(),
             device_id: "readable-x1".into(),
             base_token: document.base_token.clone(),
             mode: 0,
             keys: vec![KeyBinding {
+                description: None,
+                baseline: None,
                 index: 0,
                 action: Action::Disabled {},
             }],
@@ -184,7 +189,7 @@ async fn readback_is_atomic_and_refreshes_after_reconnect_and_restart() {
     assert!(current.configuration.is_none());
     assert_eq!(
         current.readback.as_ref().unwrap().device.brightness_percent,
-        61
+        Some(61)
     );
     assert_ne!(current.base_token, initial.base_token);
 
@@ -203,11 +208,14 @@ async fn readback_is_atomic_and_refreshes_after_reconnect_and_restart() {
     // as device readback of the newly written bytes.
     runtime
         .apply_keymap(KeymapApply {
+            voice: None,
             operation_id: "after-readback".into(),
             device_id: "readable-x1".into(),
             base_token: current.base_token,
             mode: 0,
             keys: vec![KeyBinding {
+                description: None,
+                baseline: None,
                 index: 0,
                 action: Action::Disabled {},
             }],
@@ -242,7 +250,10 @@ async fn readback_is_atomic_and_refreshes_after_reconnect_and_restart() {
     state(&restarted, "ready").await;
     let restored = restarted.configuration("readable-x1").await.unwrap();
     assert!(restored.configuration.is_none());
-    assert_eq!(restored.readback.unwrap().device.brightness_percent, 72);
+    assert_eq!(
+        restored.readback.unwrap().device.brightness_percent,
+        Some(72)
+    );
     assert_ne!(restored.base_token, after_write.base_token);
     restarted.shutdown().await;
 }
@@ -303,11 +314,14 @@ async fn explicit_read_reserves_device_keeps_drafts_out_of_runtime_and_replaces_
     assert_eq!(
         runtime
             .apply_keymap(KeymapApply {
+                voice: None,
                 operation_id: "during-explicit-read".into(),
                 device_id: "readable-x1".into(),
                 base_token: reading.base_token,
                 mode: 0,
                 keys: vec![KeyBinding {
+                    description: None,
+                    baseline: None,
                     index: 0,
                     action: Action::Disabled {}
                 }],
@@ -321,7 +335,10 @@ async fn explicit_read_reserves_device_keeps_drafts_out_of_runtime_and_replaces_
     let complete = read_finished(&runtime).await;
     assert_eq!(complete.read.as_ref().unwrap().status, "completed");
     assert_eq!(complete.read.as_ref().unwrap().attempt, 1);
-    assert_eq!(complete.readback.unwrap().device.brightness_percent, 63);
+    assert_eq!(
+        complete.readback.unwrap().device.brightness_percent,
+        Some(63)
+    );
     assert!(
         complete.configuration.is_none(),
         "unknown descriptions cannot become a full baseline"

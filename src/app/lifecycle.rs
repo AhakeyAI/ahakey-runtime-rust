@@ -1,15 +1,14 @@
 //! Parent-stdin and operating-system shutdown signals.
-/// Registration normally finishes discovery; a panic must reach the supervisor
-/// instead of leaving a healthy IPC listener with no device discovery running.
-pub(super) async fn discovery_failed(
-    task: &mut Option<tokio::task::JoinHandle<()>>,
-) -> tokio::task::JoinError {
+/// Continuous discovery must stay alive. An unexpected exit reaches the supervisor
+/// instead of leaving a healthy IPC listener with device discovery stopped.
+pub(super) async fn discovery_failed(task: &mut Option<tokio::task::JoinHandle<()>>) -> String {
     if let Some(handle) = task.as_mut() {
         let result = handle.await;
         *task = None;
-        if let Err(error) = result {
-            return error;
-        }
+        return match result {
+            Ok(()) => "continuous Bluetooth discovery stopped unexpectedly".into(),
+            Err(error) => error.to_string(),
+        };
     }
     std::future::pending().await
 }
@@ -53,18 +52,17 @@ mod tests {
         let error = tokio::time::timeout(Duration::from_secs(1), discovery_failed(&mut task))
             .await
             .expect("discovery panic must not be swallowed");
-        assert!(error.is_panic());
+        assert!(error.contains("panic"));
         assert!(task.is_none());
     }
 
     #[tokio::test]
-    async fn successful_registration_or_mock_mode_does_not_stop_runtime() {
+    async fn unexpected_discovery_exit_is_reported_but_mock_mode_keeps_running() {
         let mut task = Some(tokio::spawn(async {}));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(20), discovery_failed(&mut task))
-                .await
-                .is_err()
-        );
+        let error = tokio::time::timeout(Duration::from_secs(1), discovery_failed(&mut task))
+            .await
+            .unwrap();
+        assert!(error.contains("stopped unexpectedly"));
         assert!(task.is_none());
         assert!(
             tokio::time::timeout(Duration::from_millis(20), discovery_failed(&mut task))

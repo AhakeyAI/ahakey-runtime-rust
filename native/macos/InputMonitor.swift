@@ -3,17 +3,49 @@ import CryptoKit
 import IOKit.hid
 import Darwin
 
-// This helper is launched by the bundled Runtime. It only observes AhaKey HID
-// reports, never consumes input, and never writes keystrokes to a log file.
+// Runtime owns this helper's lifetime and its keyboard-scoped Fn mapping.
+// HID reports are observed without logging keystrokes.
 final class InputMonitor {
     private var manager: IOHIDManager?
+    private let fnBridge: HIDFunctionKeyBridge
+    private var fnTarget: String?
+    private var fnRequest = ""
+    private var lastFnState: Data?
+
     private var devices: [String: String] = [:]
     private var identities: [String: String] = [:]
     private var pressed: [String: [UInt32: UInt64]] = [:]
     private var lastState: Data?
     private var requested = false
     private var timebase = mach_timebase_info_data_t()
-    init() { mach_timebase_info(&timebase) }
+    init(journal: URL?) {
+        fnBridge = HIDFunctionKeyBridge(journal: journal)
+        mach_timebase_info(&timebase)
+        _ = fnBridge.reconcile(target: nil)
+    }
+    func command(_ data: Data) {
+        guard data.count <= 1024,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              Set(object.keys) == ["command", "requestId", "inputDeviceId"],
+              let command = object["command"] as? String, ["fnMapping", "shutdown"].contains(command),
+              let request = object["requestId"] as? String, UUID(uuidString: request) != nil,
+              object["inputDeviceId"] is NSNull || object["inputDeviceId"] is String else { return }
+        let target = object["inputDeviceId"] as? String
+        guard target == nil || (target!.hasPrefix("hid-") && target!.count <= 128) else { return }
+        guard command != "shutdown" || target == nil else { return }
+        fnRequest = request; fnTarget = target; synchronizeFn()
+        if command == "shutdown" { close(); exit(0) }
+    }
+    private func synchronizeFn() {
+        guard !fnRequest.isEmpty else { return }
+        let target = fnTarget.flatMap { devices[$0] == nil ? nil : $0 }
+        var status = fnBridge.reconcile(target: target)
+        if fnTarget != nil && target == nil && status == "disabled" { status = "deviceUnavailable" }
+        let result: [String: Any] = ["requestId": fnRequest, "inputDeviceId": fnTarget as Any? ?? NSNull(), "status": status]
+        let encoded = try? JSONSerialization.data(withJSONObject: result, options: .sortedKeys)
+        guard encoded != lastFnState else { return }
+        lastFnState = encoded; emit("fnMapping", result)
+    }
 
     private func emit(_ type: String, _ data: [String: Any]) {
         guard let bytes = try? JSONSerialization.data(withJSONObject: ["type": type, "data": data], options: [.sortedKeys]) else { return }
@@ -62,7 +94,10 @@ final class InputMonitor {
         pressed.removeValue(forKey: id)
         publishDevices()
     }
-    private func publishDevices() { state(devices.isEmpty ? "deviceUnavailable" : "listening", "granted") }
+    private func publishDevices() {
+        synchronizeFn()
+        state(devices.isEmpty ? "deviceUnavailable" : "listening", "granted")
+    }
 
     func receive(_ value: IOHIDValue) {
         let element = IOHIDValueGetElement(value)
@@ -90,6 +125,7 @@ final class InputMonitor {
     }
 
     func refresh() {
+        defer { synchronizeFn() }
         let access = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)
         guard access == kIOHIDAccessTypeGranted else {
             close()
@@ -132,6 +168,8 @@ final class InputMonitor {
     }
 
     func close() {
+        fnTarget = nil
+        _ = fnBridge.reconcile(target: nil)
         if let manager {
             IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
             IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
@@ -143,12 +181,28 @@ final class InputMonitor {
     }
 }
 
-let monitor = InputMonitor()
-// Runtime closes this pipe on exit, including crashes; no orphan input listener.
-DispatchQueue.global().async {
-    while !FileHandle.standardInput.availableData.isEmpty {}
-    DispatchQueue.main.async { monitor.close(); exit(0) }
+@main enum InputMonitorMain {
+    static func main() {
+        let arguments = CommandLine.arguments
+        let journal = arguments.count == 3 && arguments[1] == "--fn-journal" ? URL(fileURLWithPath: arguments[2]) : nil
+        let monitor = InputMonitor(journal: journal)
+        // EOF removes owned mappings even when Runtime exits unexpectedly.
+        DispatchQueue.global().async {
+            var pending = Data()
+            while true {
+                let bytes = FileHandle.standardInput.availableData
+                if bytes.isEmpty { break }
+                pending.append(bytes)
+                while let newline = pending.firstIndex(of: 10) {
+                    let line = Data(pending[..<newline]); pending.removeSubrange(...newline)
+                    DispatchQueue.main.async { monitor.command(line) }
+                }
+                if pending.count > 1024 { break }
+            }
+            DispatchQueue.main.async { monitor.close(); exit(0) }
+        }
+        monitor.refresh()
+        let timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in monitor.refresh() }
+        withExtendedLifetime(timer) { RunLoop.main.run() }
+    }
 }
-monitor.refresh()
-let timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in monitor.refresh() }
-RunLoop.main.run()

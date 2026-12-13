@@ -2,6 +2,7 @@
 use super::{Runtime, state::Job};
 use crate::{
     ahakey::hardware::Hardware,
+    configuration::{ReadSelection, ReadTarget},
     error::{Error, Result},
     wire::ConfigurationRead,
 };
@@ -11,6 +12,17 @@ use uuid::Uuid;
 
 impl Runtime {
     pub async fn read_configuration(&self, id: &str) -> Result<ConfigurationRead> {
+        self.begin_configuration_read(id, None).await
+    }
+    pub async fn read_component(&self, id: &str, target: ReadTarget) -> Result<ConfigurationRead> {
+        target.validate()?;
+        self.begin_configuration_read(id, Some(target)).await
+    }
+    async fn begin_configuration_read(
+        &self,
+        id: &str,
+        target: Option<ReadTarget>,
+    ) -> Result<ConfigurationRead> {
         let mut state = self.state.lock().await;
         if state.stopping {
             return Err(Error("RUNTIME_STOPPING"));
@@ -24,25 +36,46 @@ impl Runtime {
         }
         entry
             .sender
-            .try_send(Job::ReadConfiguration)
+            .try_send(Job::ReadConfiguration(target.clone()))
             .map_err(|_| Error("BUSY"))?;
         entry.busy = true;
+        let retained = target.as_ref().and_then(|target| {
+            entry.document.readback.clone().map(|mut observed| {
+                ReadSelection(vec![target.clone()]).clear(&mut observed);
+                observed
+            })
+        });
         let read = ConfigurationRead {
+            request_id: Uuid::new_v4().to_string(),
+            target: target.clone(),
             status: "reading".into(),
             attempt: 0,
-            max_attempts: 3,
+            max_attempts: if target.is_some() { 1 } else { 3 },
             error_code: None,
         };
         entry.document.read = Some(read.clone());
         // Previously known fields must not masquerade as this request's observation.
         state.invalidate(id);
+        if let Some(retained) = retained {
+            state.devices.get_mut(id).unwrap().document.readback = Some(retained);
+        }
         Ok(read)
     }
 
-    pub(super) async fn execute_read_configuration(&self, id: &str, hardware: &mut dyn Hardware) {
+    pub(super) async fn execute_read_configuration(
+        &self,
+        id: &str,
+        hardware: &mut dyn Hardware,
+        target: Option<ReadTarget>,
+    ) {
+        let attempts = if target.is_some() { 1 } else { 3 };
+        let selection = target
+            .as_ref()
+            .map(|target| ReadSelection(vec![target.clone()]))
+            .unwrap_or_else(ReadSelection::all);
         let mut reconnect = false;
         let mut failure = Error("UNSUPPORTED_CONFIGURATION");
-        for attempt in 1..=3 {
+        for attempt in 1..=attempts {
             {
                 let mut state = self.state.lock().await;
                 state
@@ -56,33 +89,43 @@ impl Runtime {
                     .attempt = attempt;
                 state.emit("configuration.changed", json!({"deviceId": id}));
             }
-            let result = tokio::time::timeout(Duration::from_secs(65), async {
-                if reconnect {
-                    hardware.connect().await?;
-                }
-                let readback = hardware
-                    .read_configuration()
-                    .await?
+            let result = tokio::time::timeout(
+                Duration::from_secs(if target.is_some() { 14 } else { 65 }),
+                async {
+                    if reconnect {
+                        hardware.connect().await?;
+                    }
+                    let readback = if target.is_some() {
+                        hardware.read_selected_configuration(&selection).await?
+                    } else {
+                        hardware.read_configuration().await?
+                    }
                     .ok_or(Error("UNSUPPORTED_CONFIGURATION"))?;
-                let status = hardware.refresh().await?;
-                let expected = (1..=100)
-                    .contains(&readback.device.brightness_percent)
-                    .then_some(readback.device.brightness_percent);
-                if status.brightness != expected {
-                    return Err(Error("CONFIGURATION_CHANGED"));
-                }
-                Ok((status, readback))
-            })
+                    let status = hardware.refresh().await?;
+                    if let Some(brightness) = readback.device.brightness_percent
+                        && status.brightness
+                            != (1..=100).contains(&brightness).then_some(brightness)
+                    {
+                        return Err(Error("CONFIGURATION_CHANGED"));
+                    }
+                    Ok((status, readback))
+                },
+            )
             .await
             .unwrap_or(Err(Error("DEVICE_TIMEOUT")));
+            self.publish_information(id, hardware.information()).await;
             match result {
                 Ok((status, readback)) => {
                     // Publish status before installing the new baseline; it may invalidate the old one.
-                    self.publish_hardware(id, &status).await;
+                    self.publish_hardware(id, &status, hardware.information())
+                        .await;
                     let mut state = self.state.lock().await;
                     let entry = state.devices.get_mut(id).unwrap();
-                    entry.document.configuration = readback.complete_configuration();
-                    entry.document.readback = Some(readback);
+                    entry.readback_supported = true;
+                    let mut observed = entry.document.readback.take().unwrap_or_default();
+                    selection.merge(&mut observed, readback);
+                    entry.document.configuration = observed.complete_configuration();
+                    entry.document.readback = Some(observed);
                     entry.document.base_token = Uuid::new_v4().to_string();
                     let read = entry.document.read.as_mut().unwrap();
                     read.status = "completed".into();
@@ -109,7 +152,7 @@ impl Runtime {
             if self.state.lock().await.stopping {
                 break;
             }
-            if attempt < 3 {
+            if attempt < attempts {
                 tokio::time::sleep(Duration::from_millis(300 * attempt as u64)).await;
             }
         }
