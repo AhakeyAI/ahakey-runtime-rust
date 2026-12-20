@@ -4,6 +4,10 @@ use async_trait::async_trait;
 
 /// Explicit simulator for frontend integration; never selected by BLE discovery.
 pub struct MockX1 {
+    connection: Option<super::information::DeviceInformation>,
+    mode: u8,
+    minutes: u16,
+    effects: [[u8; 9]; 4],
     connected: bool,
     brightness: u8,
     oled: std::collections::BTreeMap<u8, crate::oled::Resource>,
@@ -11,6 +15,10 @@ pub struct MockX1 {
 impl Default for MockX1 {
     fn default() -> Self {
         Self {
+            connection: None,
+            mode: 0,
+            minutes: 30,
+            effects: [[0; 9]; 4],
             connected: false,
             brightness: 35,
             oled: Default::default(),
@@ -19,6 +27,46 @@ impl Default for MockX1 {
 }
 #[async_trait]
 impl Hardware for MockX1 {
+    fn information(&self) -> Option<super::information::DeviceInformation> {
+        self.connection.clone()
+    }
+    async fn control(&mut self, c: &super::controls::Control) -> Result<serde_json::Value> {
+        use super::controls::Control::*;
+        use serde_json::json;
+        self.refresh().await?;
+        c.validate()?;
+        Ok(match *c {
+            ReadStandby {} => json!({"minutes":self.minutes}),
+            Standby { minutes, baseline } if self.minutes == baseline => {
+                self.minutes = minutes;
+                json!({"minutes":minutes})
+            }
+            Mode { mode, baseline } if self.mode == baseline => {
+                self.mode = mode;
+                json!({"mode":mode})
+            }
+            Presentation { multi } => json!({"acknowledged":true,"multi":multi}),
+            ReadLights { mode } => json!({"mode":mode,"effects":self.effects[mode as usize]}),
+            Light {
+                mode,
+                state,
+                baseline,
+                effect,
+            } => {
+                let current = &mut self.effects[mode as usize][state as usize];
+                if *current != baseline {
+                    return Err(Error("SETTING_CONFLICT"));
+                }
+                *current = effect;
+                json!({"mode":mode,"state":state,"effect":effect})
+            }
+            Preview { .. } => json!({"preview":true}),
+            StopPreview {} => json!({"preview":false}),
+            Rename { .. } => json!({"acknowledged":true}),
+            _ => return Err(Error("SETTING_CONFLICT")),
+        })
+    }
+
     async fn oled_state(&mut self) -> Result<crate::oled::State> {
         self.refresh().await?;
         use crate::oled::{ScreenState, Target};
@@ -151,10 +199,14 @@ impl Hardware for MockX1 {
         Ok(Some(plan))
     }
     async fn connect(&mut self) -> Result<HardwareState> {
+        self.connection = Some(super::information::DeviceInformation::new(
+            uuid::Uuid::new_v4().to_string(),
+        ));
         self.connected = true;
         self.refresh().await
     }
     async fn disconnect(&mut self) -> Result<()> {
+        self.connection = None;
         self.connected = false;
         Ok(())
     }
@@ -164,7 +216,7 @@ impl Hardware for MockX1 {
         }
         Ok(HardwareState {
             battery: Some(82),
-            work_mode: 0,
+            work_mode: self.mode,
             light_mode: 0,
             lever_position: Some(1),
             brightness: Some(self.brightness),

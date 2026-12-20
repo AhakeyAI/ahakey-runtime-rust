@@ -6,6 +6,17 @@ use async_trait::async_trait;
 /// Called exclusively by one device worker: there is never more than one ACK in flight.
 #[async_trait]
 pub trait Hardware: Send {
+    async fn show_ide_state(
+        &mut self,
+        _index: Option<u8>,
+        _tasks: [u8; 4],
+        _focus: Option<usize>,
+    ) -> Result<()> {
+        Err(crate::error::Error("UNSUPPORTED_CAPABILITY"))
+    }
+    async fn control(&mut self, _control: &super::controls::Control) -> Result<serde_json::Value> {
+        Err(crate::error::Error("UNSUPPORTED_CAPABILITY"))
+    }
     async fn read_voice_handoff(&mut self) -> Result<crate::voice::handoff::Snapshot> {
         Err(crate::error::Error("UNSUPPORTED_CAPABILITY"))
     }

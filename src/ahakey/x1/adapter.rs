@@ -11,6 +11,30 @@ use btleplug::api::Peripheral as _;
 use std::time::Duration;
 #[async_trait]
 impl Hardware for ModelX1 {
+    async fn show_ide_state(
+        &mut self,
+        index: Option<u8>,
+        tasks: [u8; 4],
+        focus: Option<usize>,
+    ) -> Result<()> {
+        let command = if self.multi_presentation {
+            super::controls::multi_frame(tasks, focus)?
+        } else if index.is_none() {
+            return Ok(());
+        } else if let Some(index @ 0..=8) = index {
+            frame(0x90, &[index])
+        } else {
+            return Err(Error("INVALID_PARAMS"));
+        };
+        // A receipt alone does not prove the user can see the result.
+        self.write_confirmed(&command).await
+    }
+    async fn control(
+        &mut self,
+        control: &crate::ahakey::controls::Control,
+    ) -> Result<serde_json::Value> {
+        super::controls::run(self, control).await
+    }
     async fn read_voice_handoff(&mut self) -> Result<crate::voice::handoff::Snapshot> {
         super::handoff::read(self).await
     }
@@ -195,6 +219,7 @@ impl Hardware for ModelX1 {
         );
         self.command_char = None;
         self.notifications = None;
+        self.multi_presentation = false;
         self.k1_pending = None;
         self.defer_k1_read = false;
         self.k1_routes = None;

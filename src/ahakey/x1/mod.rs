@@ -3,12 +3,14 @@ mod adapter;
 mod catalog;
 pub mod commands;
 mod connection;
+mod controls;
 mod handoff;
 mod k1;
 mod lever;
 mod notifications;
 pub mod oled;
 mod readback;
+mod restore;
 pub mod state;
 mod transport;
 use btleplug::{
@@ -28,6 +30,7 @@ pub struct ModelX1 {
     skip_k1_probe_once: bool,
     defer_k1_read: bool,
     information: Option<super::information::DeviceInformation>,
+    multi_presentation: bool,
     k1_pending: Option<k1::Pending>,
 }
 impl ModelX1 {
@@ -42,6 +45,7 @@ impl ModelX1 {
             skip_k1_probe_once: false,
             defer_k1_read: false,
             information: None,
+            multi_presentation: false,
             k1_pending: None,
         }
     }

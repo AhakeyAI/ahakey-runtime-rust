@@ -187,7 +187,7 @@ impl Notifications {
             return if opcode == 0
                 || data[3] == 0
                 || (opcode == 0x87 && data.len() == 6 && matches!(data[3], 2 | 3))
-                || (opcode == 0x9e && data[3] == 1 && matches!(request[4], 0x00 | 0x30))
+                || (opcode == 0x9e && data[3] == 1 && matches!(request[4], 0x00 | 0x30 | 0x31))
             {
                 Ok(data)
             } else {

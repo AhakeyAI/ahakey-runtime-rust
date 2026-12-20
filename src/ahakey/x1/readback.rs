@@ -82,7 +82,7 @@ pub(super) fn key(response: &[u8], mode: u8, index: u8) -> Result<ReadbackKey> {
     })
 }
 
-async fn brightness(io: &mut impl CommandTransport) -> Result<u8> {
+pub(super) async fn brightness(io: &mut impl CommandTransport) -> Result<u8> {
     let response = io.query(&frame(0x88, &[0])).await?;
     structured(&response, 0x88)?;
     if response.len() != 8 || response[4] != 0 || response[5] > 100 {

@@ -17,11 +17,20 @@ pub(in crate::ahakey::x1) async fn restore_status(
     if reply == frame(0x9e, &[0]) || reply == frame(0x9e, &[1]) {
         return Err(Error("UNSUPPORTED_CAPABILITY"));
     }
-    if !valid_frame(&reply)
+    decode_restore(&reply, 1, 0x30, correlation)
+}
+
+pub(in crate::ahakey::x1) fn decode_restore(
+    reply: &[u8],
+    version: u8,
+    action: u8,
+    correlation: u32,
+) -> Result<RestoreStatus> {
+    if !valid_frame(reply)
         || reply.len() != 17
         || reply[2] != 0x9e
         || reply[3] > 1
-        || reply[4..6] != [1, 0x30]
+        || reply[4..6] != [version, action]
         || reply[6..10] != correlation.to_le_bytes()
     {
         return Err(invalid());

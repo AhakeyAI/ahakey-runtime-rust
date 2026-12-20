@@ -1,3 +1,4 @@
+pub mod controls;
 pub mod device;
 pub mod hardware;
 pub mod information;
