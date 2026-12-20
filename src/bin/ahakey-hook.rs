@@ -176,7 +176,7 @@ async fn send(
         connect_async(format!("ws://127.0.0.1:{port}/")),
     )
     .await??;
-    let hello=rpc(&mut socket,1,"runtime.hello",json!({"protocol":{"major":1,"minor":0},"token":token,"client":{"name":"AhaKey Hook","version":"0.1.0","kind":"hook"}})).await?;
+    let hello=rpc(&mut socket,1,"runtime.hello",json!({"protocol":{"major":1,"minor":0},"token":token,"client":{"name":"AhaKey Hook","version":env!("CARGO_PKG_VERSION"),"kind":"hook"}})).await?;
     let can_attribute = hello["methods"]
         .as_array()
         .is_some_and(|v| v.iter().any(|s| s == "hooks.hostEvent"));
