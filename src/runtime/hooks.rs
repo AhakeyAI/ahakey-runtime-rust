@@ -48,6 +48,9 @@ impl Runtime {
             return Err(Error("HOOK_INPUT_NOT_READY"));
         }
         state.remember_hooks(&preferences)?;
+        for entry in state.devices.values_mut() {
+            entry.pending_ide = None;
+        }
         state.hooks.deactivate();
         state.hooks.preferences = preferences;
         let view = json!(state.hooks);
@@ -55,14 +58,64 @@ impl Runtime {
         Ok(view)
     }
     pub async fn hook_event(&self, event: HookEvent) -> Result<Value> {
+        self.host_event(event, None, None).await
+    }
+    pub(crate) async fn host_event(
+        &self,
+        event: HookEvent,
+        host: Option<crate::hooks::ExecutionHost>,
+        terminal: Option<crate::hooks::Terminal>,
+    ) -> Result<Value> {
         let mut state = self.state.lock().await;
         if state.stopping {
             return Err(Error("RUNTIME_STOPPING"));
         }
-        let result = state.hooks.receive(event)?;
+        let light = event.light_state();
+        let result = state
+            .hooks
+            .receive_at(event, host, terminal.filter(|t| t.alive()))?;
+        if state.hooks.preferences.enabled
+            && let Some(id) = state.hooks.preferences.device_id.clone()
+            && let Some(entry) = state.devices.get_mut(&id)
+            && entry.device.connection_state == "ready"
+            && let Some(light) = light
+        {
+            entry.pending_ide = Some(light);
+        }
         let view = json!(state.hooks);
         state.emit("hooks.changed", view);
         Ok(result)
+    }
+    pub(crate) async fn foreground(
+        &self,
+        connection: &str,
+        terminal: Option<crate::hooks::Terminal>,
+    ) -> Result<Value> {
+        let mut state = self.state.lock().await;
+        let preferences = &state.hooks.preferences;
+        let entry = preferences
+            .device_id
+            .as_ref()
+            .and_then(|id| state.devices.get(id));
+        if !preferences.enabled
+            || !entry.is_some_and(|e| {
+                e.desired_connected
+                    && e.device.connection_state == "ready"
+                    && e.device
+                        .information
+                        .as_ref()
+                        .is_some_and(|i| i.connection_id == connection)
+            })
+        {
+            return Err(Error("CONNECTION_CHANGED"));
+        }
+        state.hooks.focus = terminal.filter(|t| t.alive()).map(|t| {
+            (
+                t,
+                std::time::Instant::now() + std::time::Duration::from_secs(6),
+            )
+        });
+        Ok(json!({}))
     }
     pub async fn hook_decide(&self, id: &str, decision: &str) -> Result<Value> {
         let mut state = self.state.lock().await;
@@ -89,6 +142,9 @@ impl Runtime {
             return Err(Error("HOOK_REQUEST_NOT_FOUND"));
         }
         state.hooks.selected_request_id = id;
+        state.hooks.learning_until = learning
+            .as_ref()
+            .map(|_| std::time::Instant::now() + std::time::Duration::from_secs(30));
         state.hooks.learning = learning;
         let view = json!(state.hooks);
         state.emit("hooks.changed", view.clone());

@@ -28,7 +28,9 @@ impl Runtime {
         information_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut retry = tokio::time::interval(Duration::from_secs(3));
         retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut previous_focus = None;
         let mut connected = false;
+        let mut preview: Option<(tokio::time::Instant, String)> = None;
         let mut seed_mock = simulated;
         let mut recover_oled = self
             .state
@@ -55,13 +57,34 @@ impl Runtime {
                 },
                 job = receiver.recv() => match job { Some(job) => Some(job), None => break },
                 _ = retry.tick(), if !connected => None,
+                _ = async {
+                    if let Some((deadline,_)) = &preview {tokio::time::sleep_until(*deadline).await;}
+                }, if preview.is_some() => {
+                    // The WebView may disappear while previewing. Never stop a different connection.
+                    if let Some((_,connection))=preview.take()
+                        && connected && hardware.information().is_some_and(|i|i.connection_id==connection){
+                        let _ = tokio::time::timeout(Duration::from_secs(2),hardware.control(&crate::ahakey::controls::Control::StopPreview{})).await;
+                    }
+                    continue;
+                },
                 _ = status_poll.tick(), if connected && !simulated => {
-                    {
-                        let state = self.state.lock().await;
+                    let light={
+                        let mut state = self.state.lock().await;
                         let entry = &state.devices[&id];
-                        if state.stopping || entry.busy || !entry.desired_connected {
-                            continue;
-                        }
+                        if state.stopping || entry.busy || !entry.desired_connected { continue; }
+                        let enabled=state.hooks.preferences.enabled && state.hooks.preferences.device_id.as_deref()==Some(&id);
+                        let pending=state.devices.get_mut(&id).unwrap().pending_ide.take().filter(|_|enabled);
+                        let slots=pending.map(|_|state.hooks.presentation_slots());
+                        let focus=if enabled{state.hooks.focused_slot()}else{None};
+                        let changed=focus!=previous_focus;
+                        previous_focus=focus;
+                        (pending.is_some() || changed).then(||{
+                            let slots=if enabled{slots.unwrap_or_else(||state.hooks.presentation_slots())}else{[0;4]};
+                            (pending,slots,focus)
+                        })
+                    };
+                    if let Some((light,slots,focus))=light{
+                        let _=tokio::time::timeout(Duration::from_secs(2),hardware.show_ide_state(light,slots,focus)).await;
                     }
                     // This worker owns the transport, so an arriving user job
                     // queues behind the query. Do not clear that job's busy flag.
@@ -135,6 +158,82 @@ impl Runtime {
                         .await;
                     connected =
                         self.state.lock().await.devices[&id].device.connection_state == "ready";
+                    let _ = reply.send(result);
+                    continue;
+                }
+                Some(Job::Control(request, reply)) => {
+                    if matches!(
+                        request.control,
+                        crate::ahakey::controls::Control::Reconnect {}
+                    ) {
+                        let result = if !connected
+                            || !hardware
+                                .information()
+                                .is_some_and(|i| i.connection_id == request.connection_id)
+                        {
+                            Err(Error("CONNECTION_CHANGED"))
+                        } else {
+                            let _ = hardware.disconnect().await;
+                            connected = false;
+                            preview = None;
+                            self.disconnected(&id).await;
+                            retry.reset_immediately();
+                            Ok(json!({"reconnecting":true}))
+                        };
+                        self.state.lock().await.devices.get_mut(&id).unwrap().busy = false;
+                        let _ = reply.send(result);
+                        continue;
+                    }
+                    let result = if reply.is_closed() {
+                        Err(Error("CANCELLED"))
+                    } else {
+                        tokio::time::timeout(
+                            Duration::from_secs(match request.control {
+                                crate::ahakey::controls::Control::VerifyRestore { .. } => 75,
+                                crate::ahakey::controls::Control::Presentation { .. } => 50,
+                                _ => 14,
+                            }),
+                            self.run_control(hardware.as_mut(), &request),
+                        )
+                        .await
+                        .unwrap_or(Err(Error("DEVICE_TIMEOUT")))
+                    };
+                    if result.is_ok() {
+                        use crate::ahakey::controls::Control;
+                        match request.control {
+                            Control::Preview { .. } => {
+                                preview = Some((
+                                    tokio::time::Instant::now() + Duration::from_secs(5),
+                                    request.connection_id.clone(),
+                                ))
+                            }
+                            Control::StopPreview {} => preview = None,
+                            Control::Presentation { multi: true } => {
+                                let mut state = self.state.lock().await;
+                                state
+                                    .devices
+                                    .get_mut(&id)
+                                    .unwrap()
+                                    .pending_ide
+                                    .get_or_insert(8);
+                            }
+                            _ => {}
+                        }
+                    }
+                    if matches!(
+                        &result,
+                        Err(Error(
+                            "DEVICE_TIMEOUT"
+                                | "DEVICE_DISCONNECTED"
+                                | "CONNECTION_CHANGED"
+                                | "RESTORE_UNCONFIRMED"
+                        ))
+                    ) {
+                        let _ = hardware.disconnect().await;
+                        connected = false;
+                        self.disconnected(&id).await;
+                    }
+                    self.state.lock().await.devices.get_mut(&id).unwrap().busy = false;
                     let _ = reply.send(result);
                     continue;
                 }

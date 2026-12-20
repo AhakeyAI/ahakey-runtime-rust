@@ -1,6 +1,7 @@
 //! Runtime ownership, startup, registration and shutdown.
 mod configuration;
 mod configuration_transaction;
+mod controls;
 mod device;
 mod hooks;
 mod lever;
@@ -137,6 +138,7 @@ impl Runtime {
                 sender,
                 busy: false,
                 desired_connected: true,
+                pending_ide: None,
                 lighting_supported: false,
                 readback_supported: false,
                 upload_pause: None,

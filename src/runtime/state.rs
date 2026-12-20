@@ -22,6 +22,10 @@ pub(super) enum Job {
     Apply(Mutation),
     ReadConfiguration(Option<crate::configuration::ReadTarget>),
     ReadOled(oneshot::Sender<Result<crate::oled::State>>),
+    Control(
+        crate::ahakey::controls::Request,
+        oneshot::Sender<Result<Value>>,
+    ),
     ReadLever(oneshot::Sender<Result<crate::ahakey::lever::Reading>>),
     ReadVoiceHandoff {
         connection_id: String,
@@ -52,6 +56,7 @@ pub(super) struct Entry {
     pub(super) sender: mpsc::Sender<Job>,
     pub(super) busy: bool,
     pub(super) desired_connected: bool,
+    pub(super) pending_ide: Option<u8>,
     pub(super) lighting_supported: bool,
     pub(super) readback_supported: bool,
     pub(super) upload_pause: Option<(String, watch::Sender<bool>)>,

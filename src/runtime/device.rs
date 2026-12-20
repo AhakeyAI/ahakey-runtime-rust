@@ -151,6 +151,7 @@ impl Runtime {
             || entry.document.configuration.is_some()
             || entry.document.readback.is_some();
         entry.device.clear("disconnected");
+        entry.pending_ide = None;
         entry.lighting_supported = false;
         entry.readback_supported = false;
         let device = entry.device.clone();

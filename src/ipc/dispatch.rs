@@ -9,6 +9,43 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
     match method {
         "hooks.get" => Ok(runtime.hooks().await),
         "hooks.configure" => runtime.configure_hooks(decode(params)?).await,
+        "hooks.terminalEvent" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Located {
+                host: Option<crate::hooks::ExecutionHost>,
+                terminal: crate::hooks::Terminal,
+                event: crate::hooks::HookEvent,
+            }
+            let located: Located = decode(params)?;
+            runtime
+                .host_event(located.event, located.host, Some(located.terminal))
+                .await
+        }
+        "hooks.foreground" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields, rename_all = "camelCase")]
+            struct Focus {
+                connection_id: String,
+                terminal: Option<crate::hooks::Terminal>,
+            }
+            let focus: Focus = decode(params)?;
+            runtime
+                .foreground(&focus.connection_id, focus.terminal)
+                .await
+        }
+        "hooks.hostEvent" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Hosted {
+                host: crate::hooks::ExecutionHost,
+                event: crate::hooks::HookEvent,
+            }
+            let hosted: Hosted = decode(params)?;
+            runtime
+                .host_event(hosted.event, Some(hosted.host), None)
+                .await
+        }
         "hooks.event" => runtime.hook_event(decode(params)?).await,
         "hooks.poll" | "hooks.decide" => {
             #[derive(serde::Deserialize)]
@@ -112,6 +149,7 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
             let operation = runtime.edit_lever(decode(params)?).await?;
             Ok(json!({"operationId":operation.operation_id,"status":operation.status}))
         }
+        "device.control" => runtime.device_control(decode(params)?).await,
         "lever.get" => {
             let params: DeviceParams = decode(params)?;
             Ok(json!(runtime.read_lever(&params.device_id).await?))
@@ -123,6 +161,27 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
         "oled.edit" => {
             let operation = runtime.edit_oled(decode(params)?).await?;
             Ok(json!({"operationId":operation.operation_id,"status":operation.status}))
+        }
+        "resource.preview" => {
+            use crate::oled::{FRAME_BYTES, HEIGHT, WIDTH};
+            use std::fmt::Write;
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Preview {
+                resource_id: String,
+            }
+            let args: Preview = decode(params)?;
+            let asset = runtime.resources.load(&args.resource_id).await?;
+            // Only the visible pixels. The firmware padding is not a row stride.
+            // At twelve frames the maximum response is 614,400 hex digits.
+            let visible = (WIDTH * HEIGHT * 2) as usize;
+            let mut pixels = String::with_capacity(2 * visible * asset.info.frame_count as usize);
+            for frame in asset.bytes.as_chunks::<FRAME_BYTES>().0 {
+                for byte in &frame[..visible] {
+                    write!(&mut pixels, "{byte:02x}").unwrap();
+                }
+            }
+            Ok(json!({"resourceId":args.resource_id,"rgb565":pixels}))
         }
         "resource.limitFrames" => {
             #[derive(serde::Deserialize)]

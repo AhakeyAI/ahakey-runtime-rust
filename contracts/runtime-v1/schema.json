@@ -2,6 +2,289 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "AhaKey Studio frontend phase-one wire types",
   "$defs": {
+    "DeviceControl": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "connectionId": {
+          "type": "string"
+        },
+        "control": {
+          "oneOf": [
+            {
+              "type":"object",
+              "properties":{"action":{"const":"presentation"},"multi":{"type":"boolean"}},
+              "required":["action","multi"],
+              "additionalProperties":false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "enum": ["readStandby", "reconnect"]
+                }
+              },
+              "required": [
+                "action"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "standby"
+                },
+                "baseline": {
+                  "enum": [
+                    0,
+                    30,
+                    60,
+                    120
+                  ]
+                },
+                "minutes": {
+                  "enum": [
+                    0,
+                    30,
+                    60,
+                    120
+                  ]
+                }
+              },
+              "required": [
+                "action",
+                "baseline",
+                "minutes"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "mode"
+                },
+                "baseline": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 3
+                },
+                "mode": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 3
+                }
+              },
+              "required": [
+                "action",
+                "baseline",
+                "mode"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "rename"
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 15,
+                  "description": "1–15 UTF-8 bytes"
+                }
+              },
+              "required": [
+                "action",
+                "name"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "readLights"
+                },
+                "mode": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 3
+                }
+              },
+              "required": [
+                "action",
+                "mode"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "light"
+                },
+                "mode": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 3
+                },
+                "state": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 8
+                },
+                "baseline": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 16
+                },
+                "effect": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 16
+                }
+              },
+              "required": [
+                "action",
+                "mode",
+                "state",
+                "baseline",
+                "effect"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "preview"
+                },
+                "effect": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16
+                },
+                "brightness": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100
+                }
+              },
+              "required": [
+                "action",
+                "effect",
+                "brightness"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "stopPreview"
+                }
+              },
+              "required": [
+                "action"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "readRestore"
+                }
+              },
+              "required": [
+                "action"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "verifyRestore"
+                },
+                "baseline": {
+                  "$ref": "#/$defs/DeviceRestoreStatus"
+                }
+              },
+              "required": [
+                "action",
+                "baseline"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "const": "restore"
+                },
+                "baseline": {
+                  "$ref": "#/$defs/DeviceRestoreStatus"
+                },
+                "confirmed": {
+                  "const": true
+                },
+                "usbPowerConfirmed": {
+                  "const": true
+                }
+              },
+              "required": [
+                "action",
+                "baseline",
+                "confirmed",
+                "usbPowerConfirmed"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "deviceId",
+        "connectionId",
+        "control"
+      ],
+      "additionalProperties": false
+    },
+    "DeviceRestoreStatus": {
+      "type": "object",
+      "properties": {
+        "handled": {
+          "type": "boolean"
+        },
+        "state": {
+          "enum": [
+            "never",
+            "inProgress",
+            "incomplete",
+            "complete",
+            "storageUnavailable",
+            "unsupported"
+          ]
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        }
+      },
+      "required": [
+        "handled",
+        "state",
+        "attempt"
+      ],
+      "additionalProperties": false
+    },
     "Version": {
       "type": "object",
       "properties": {
@@ -213,6 +496,9 @@
         },
         "voiceInitialization": {
           "$ref": "#/$defs/VoiceInitializationStatus"
+        },
+        "voiceHandoff": {
+          "$ref": "#/$defs/VoiceHandoffStatus"
         }
       },
       "required": [
@@ -3016,6 +3302,260 @@
       },
       "required": [
         "modes",
+        "verifiedConnectionId",
+        "recovered"
+      ],
+      "additionalProperties": false
+    },
+    "VoiceHandoffKey": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "action": {
+          "$ref": "#/$defs/Action"
+        },
+        "rawBinding": {
+          "type": "array",
+          "minItems": 100,
+          "maxItems": 100,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          }
+        },
+        "rawDescription": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          }
+        },
+        "route": {
+          "anyOf": [
+            {
+              "type": "array",
+              "minItems": 102,
+              "maxItems": 102,
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "action",
+        "rawBinding",
+        "rawDescription",
+        "route"
+      ],
+      "additionalProperties": false
+    },
+    "VoiceHandoffSnapshot": {
+      "type": "object",
+      "properties": {
+        "voiceState": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "keys": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/VoiceHandoffKey"
+          }
+        }
+      },
+      "required": [
+        "voiceState",
+        "keys"
+      ],
+      "additionalProperties": false
+    },
+    "VoiceHandoffChoice": {
+      "enum": [
+        "local",
+        "cloud"
+      ]
+    },
+    "VoiceHandoffPreview": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "connectionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "baseline": {
+          "$ref": "#/$defs/VoiceHandoffSnapshot"
+        }
+      },
+      "required": [
+        "deviceId",
+        "connectionId",
+        "baseline"
+      ],
+      "additionalProperties": false
+    },
+    "VoiceHandoffEdit": {
+      "type": "object",
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "connectionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "baseline": {
+          "$ref": "#/$defs/VoiceHandoffSnapshot"
+        },
+        "inputDeviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "choice": {
+          "$ref": "#/$defs/VoiceHandoffChoice"
+        },
+        "confirmed": {
+          "const": true
+        }
+      },
+      "required": [
+        "operationId",
+        "deviceId",
+        "connectionId",
+        "baseline",
+        "inputDeviceId",
+        "choice",
+        "confirmed"
+      ],
+      "additionalProperties": false
+    },
+    "VoiceHandoffRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "prepare"
+            },
+            "deviceId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "action",
+            "deviceId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "apply"
+            },
+            "request": {
+              "$ref": "#/$defs/VoiceHandoffEdit"
+            }
+          },
+          "required": [
+            "action",
+            "request"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "verify"
+            },
+            "operationId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "connectionId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "action",
+            "operationId",
+            "connectionId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "VoiceHandoffStatus": {
+      "type": "object",
+      "properties": {
+        "before": {
+          "$ref": "#/$defs/VoiceHandoffSnapshot"
+        },
+        "choice": {
+          "$ref": "#/$defs/VoiceHandoffChoice"
+        },
+        "phase": {
+          "enum": [
+            "accepted",
+            "preparingHost",
+            "writingBindings",
+            "verifyingBindings",
+            "switchingOwner",
+            "verifyingOwner",
+            "complete"
+          ]
+        },
+        "hostPrepared": {
+          "type": "boolean"
+        },
+        "verifiedConnectionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recovered": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "before",
+        "choice",
+        "phase",
+        "hostPrepared",
         "verifiedConnectionId",
         "recovered"
       ],
