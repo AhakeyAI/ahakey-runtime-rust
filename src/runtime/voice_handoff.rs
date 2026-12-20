@@ -233,14 +233,16 @@ impl Runtime {
                 },
             },
         };
-        state.journal.voice_routes.insert(
+        let mut journal = state.journal.clone();
+        journal.voice_routes.insert(
             request.device_id.clone(),
             (0..4).map(|mode| (mode, route.clone())).collect(),
         );
-        if self.storage.save(&state.journal).await.is_err() {
+        if self.storage.save(&journal).await.is_err() {
             state.storage_healthy = false;
             return Err(Error("STORAGE_ERROR"));
         }
+        state.journal = journal;
         self.persist_voice_preferences(&mut state, prefs)?;
         state
             .journal
@@ -426,37 +428,60 @@ impl Runtime {
             op.error_code = Some("STORAGE_ERROR".into());
             op.voice_handoff.as_mut().unwrap().verified_connection_id = None;
         }
-        state.invalidate(&device);
+        let possibly_changed = state.journal.operations[id].operation.effect != "none";
+        let selection = crate::configuration::ReadSelection(
+            (0..4)
+                .map(|mode| crate::configuration::ReadTarget::Key { mode, index: 0 })
+                .collect(),
+        );
         let entry = state.devices.get_mut(&device).unwrap();
         entry.busy = false;
         entry.upload_pause = None;
-        if let Ok(actual) = result
-            && saved
-        {
-            entry.document.readback = Some(crate::configuration::ConfigurationReadback {
-                device: Default::default(),
-                modes: actual
-                    .keys
-                    .into_iter()
-                    .map(|key| crate::configuration::ReadbackMode {
-                        mode: key.mode,
-                        lights: vec![],
-                        keys: vec![crate::configuration::ReadbackKey {
-                            role: "voice".into(),
-                            action: Some(key.action),
-                            description: std::str::from_utf8(&key.raw_description)
-                                .ok()
-                                .filter(|s| s.is_ascii())
-                                .map(str::to_string),
-                            raw_binding: key.raw_binding,
-                            raw_description: Some(key.raw_description),
-                            voice_route: key.route,
-                            legacy_voice_state: Some(actual.voice_state),
-                            read_status: Some(0),
-                        }],
-                    })
-                    .collect(),
-            });
+        let current = entry.device.connection_state == "ready"
+            && entry
+                .device
+                .information
+                .as_ref()
+                .is_some_and(|i| i.connection_id == connection);
+        if current && (possibly_changed || result.is_ok()) {
+            let document = &mut entry.document;
+            let readback = document.readback.get_or_insert_with(Default::default);
+            if let Ok(actual) = result
+                && saved
+            {
+                selection.merge(
+                    readback,
+                    crate::configuration::ConfigurationReadback {
+                        device: Default::default(),
+                        modes: actual
+                            .keys
+                            .into_iter()
+                            .map(|key| crate::configuration::ReadbackMode {
+                                mode: key.mode,
+                                lights: vec![],
+                                keys: vec![crate::configuration::ReadbackKey {
+                                    role: "voice".into(),
+                                    action: Some(key.action),
+                                    description: std::str::from_utf8(&key.raw_description)
+                                        .ok()
+                                        .filter(|s| s.is_ascii())
+                                        .map(str::to_string),
+                                    raw_binding: key.raw_binding,
+                                    raw_description: Some(key.raw_description),
+                                    voice_route: key.route,
+                                    legacy_voice_state: Some(actual.voice_state),
+                                    read_status: Some(0),
+                                }],
+                            })
+                            .collect(),
+                    },
+                );
+            } else {
+                selection.clear(readback);
+            }
+            document.configuration = readback.complete_configuration();
+            document.base_token = uuid::Uuid::new_v4().to_string();
+            state.emit("configuration.changed", json!({"deviceId":device}));
         }
         state.reconcile_voice_route();
         let value = json!(state.journal.operations[id].operation);

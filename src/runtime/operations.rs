@@ -74,7 +74,7 @@ impl Runtime {
         if matches!(
             request,
             Mutation::VoiceInitialization(_) | Mutation::VoiceHandoff(_)
-        ) && state.voice.active()
+        ) && (state.voice.active() || state.voice_reconfiguration_busy())
         {
             return Err(Error("VOICE_BUSY"));
         }
@@ -162,7 +162,7 @@ impl Runtime {
         if matches!(
             request,
             Mutation::VoiceInitialization(_) | Mutation::VoiceHandoff(_)
-        ) && state.voice.active()
+        ) && (state.voice.active() || state.voice_reconfiguration_busy())
         {
             return Err(Error("VOICE_BUSY"));
         }
