@@ -1,5 +1,5 @@
 //! Stdio adapter for Claude Code, Cursor, Codex and Kimi Code. Never executes tool input.
-use ahakey_runtime_rust::hooks::{HookEvent, hook_output};
+use ahakey_runtime_rust::hooks::{ExecutionHost, HookEvent, hook_output};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{io::Read, path::PathBuf, time::Duration};
@@ -27,13 +27,18 @@ async fn main() {
             }
         }
     }
-    if !["claude", "cursor", "codex", "kimi"].contains(&tool.as_str()) {
+    if !ahakey_runtime_rust::hooks::SUPPORTED_TOOLS.contains(&tool.as_str()) {
         eprintln!("Unknown tool");
         std::process::exit(1);
     }
     let path = path
         .or_else(|| std::env::var_os("AHAKEY_RUNTIME_DISCOVERY").map(PathBuf::from))
         .or_else(|| ahakey_runtime_rust::discovery::default_path().ok());
+    if configuration && !["codex", "cursor", "claude", "kimi", "workBuddy"].contains(&tool.as_str())
+    {
+        eprintln!("This tool uses a Studio status adapter.");
+        std::process::exit(1);
+    }
     if configuration {
         match config(&tool, path.as_deref()) {
             Ok(value) => println!("{}", serde_json::to_string_pretty(&value).unwrap()),
@@ -95,7 +100,7 @@ async fn main() {
 
 fn emit(tool: &str, event: &str, decision: &str) {
     // Kimi's permission hooks are observation-only; stdout can become prompt context.
-    if tool != "kimi" {
+    if matches!(tool, "codex" | "cursor" | "claude") {
         println!("{}", hook_output(tool, event, decision));
     }
 }
@@ -171,14 +176,39 @@ async fn send(
         connect_async(format!("ws://127.0.0.1:{port}/")),
     )
     .await??;
-    rpc(&mut socket,1,"runtime.hello",json!({"protocol":{"major":1,"minor":0},"token":token,"client":{"name":"AhaKey Hook","version":"0.1.0","kind":"hook"}})).await?;
-    let mut result = rpc(
-        &mut socket,
-        2,
-        "hooks.event",
-        serde_json::to_value(context)?,
-    )
-    .await?;
+    let hello=rpc(&mut socket,1,"runtime.hello",json!({"protocol":{"major":1,"minor":0},"token":token,"client":{"name":"AhaKey Hook","version":"0.1.0","kind":"hook"}})).await?;
+    let can_attribute = hello["methods"]
+        .as_array()
+        .is_some_and(|v| v.iter().any(|s| s == "hooks.hostEvent"));
+    let mut result = if hello["methods"]
+        .as_array()
+        .is_some_and(|v| v.iter().any(|s| s == "hooks.terminalEvent"))
+        && let Some(terminal) = ahakey_runtime_rust::hooks::Terminal::current()
+    {
+        rpc(
+            &mut socket,
+            2,
+            "hooks.terminalEvent",
+            json!({"host":host(),"event":context,"terminal":terminal}),
+        )
+        .await?
+    } else if can_attribute && let Some(host) = host() {
+        rpc(
+            &mut socket,
+            2,
+            "hooks.hostEvent",
+            json!({"host":host,"event":context}),
+        )
+        .await?
+    } else {
+        rpc(
+            &mut socket,
+            2,
+            "hooks.event",
+            serde_json::to_value(context)?,
+        )
+        .await?
+    };
     let request_id = result["requestId"].as_str().map(str::to_owned);
     let mut serial = 3;
     while result["decision"] == "pending" {
@@ -206,7 +236,9 @@ fn config(tool: &str, path: Option<&std::path::Path>) -> Result<Value, Box<dyn s
     if let Some(path) = path {
         command.push_str(&format!(" --discovery {}", quote(&path.to_string_lossy())));
     }
-    let events: &[&str] = if tool == "cursor" {
+    let events: &[&str] = if tool == "workBuddy" {
+        &["UserPromptSubmit", "Stop", "SessionEnd"]
+    } else if tool == "cursor" {
         &[
             "sessionStart",
             "sessionEnd",
@@ -262,4 +294,80 @@ fn config(tool: &str, path: Option<&std::path::Path>) -> Result<Value, Box<dyn s
     } else {
         json!({"hooks":hooks})
     })
+}
+
+// Port of #205 HookExecutionHost. Classify the local launcher, then discard
+// process metadata. Neither a path nor an environment value is sent to Runtime.
+#[cfg(any(target_os = "macos", test))]
+fn bundle_host(path: &str) -> Option<ExecutionHost> {
+    for part in path.rsplit('/') {
+        match part.to_ascii_lowercase().as_str() {
+            "orca.app" => return Some(ExecutionHost::Orca),
+            "t3 code.app" | "t3code.app" => return Some(ExecutionHost::T3Code),
+            "lobehub.app" | "lobe hub.app" => return Some(ExecutionHost::LobeHub),
+            _ => {}
+        }
+    }
+    None
+}
+fn host() -> Option<ExecutionHost> {
+    #[cfg(target_os = "macos")]
+    {
+        // The process records are fixed-size C structs. Do not inspect another user's path.
+        let mut pid = unsafe { libc::getppid() };
+        for _ in 0..24 {
+            if pid <= 1 {
+                break;
+            }
+            let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+            let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+            if unsafe {
+                libc::proc_pidinfo(
+                    pid,
+                    libc::PROC_PIDTBSDINFO,
+                    0,
+                    info.as_mut_ptr().cast(),
+                    size,
+                )
+            } != size
+            {
+                break;
+            }
+            let info = unsafe { info.assume_init() };
+            if info.pbi_uid != unsafe { libc::geteuid() } {
+                break;
+            }
+            let mut path = [0u8; 4096];
+            let count =
+                unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+            if count > 0
+                && let Some(bytes) = path.get(..count as usize)
+                && let Some(host) = bundle_host(&String::from_utf8_lossy(bytes))
+            {
+                return Some(host);
+            }
+            pid = info.pbi_ppid as i32;
+        }
+    }
+    let present = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if present("ORCA_WORKTREE_ID") && present("ORCA_TERMINAL_HANDLE") {
+        return Some(ExecutionHost::Orca);
+    }
+    present("T3CODE_HOST_ID").then_some(ExecutionHost::T3Code)
+}
+#[test]
+fn launcher_uses_complete_bundle_names_only() {
+    assert_eq!(
+        bundle_host("/Applications/T3 Code.app/Contents/MacOS/T3"),
+        Some(ExecutionHost::T3Code)
+    );
+    assert_eq!(
+        bundle_host("/Applications/LobeHub.app/Contents/Plugin.app/program"),
+        Some(ExecutionHost::LobeHub)
+    );
+    assert_eq!(bundle_host("/Applications/OtherOrca.app/program"), None);
+    assert_eq!(
+        serde_json::to_value(ExecutionHost::T3Code).unwrap(),
+        "t3Code"
+    );
 }

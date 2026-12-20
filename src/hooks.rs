@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use uuid::Uuid;
+mod terminal;
+pub use terminal::Terminal;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -53,7 +55,47 @@ pub struct HookEvent {
     pub tool_name: String,
     pub summary: String,
 }
+/// Display attribution only. Permission policy always belongs to the underlying tool.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ExecutionHost {
+    Orca,
+    T3Code,
+    LobeHub,
+}
+pub const SUPPORTED_TOOLS: &[&str] = &[
+    "claude",
+    "cursor",
+    "codex",
+    "kimi",
+    "workBuddy",
+    "copilot",
+    "antigravity",
+    "openCode",
+    "cline",
+    "pi",
+    "openClaw",
+    "deepSeekHarness",
+    "orca",
+    "t3Code",
+    "lobeHub",
+];
 impl HookEvent {
+    /// Firmware IDEState values. Do not pass raw IPC values to the BLE adapter.
+    pub fn light_state(&self) -> Option<u8> {
+        Some(match self.event.to_ascii_lowercase().as_str() {
+            "notification" => 0,
+            "permissionrequest" | "beforeshellexecution" | "beforemcpexecution" => 1,
+            "posttooluse" | "permissionresult" => 2,
+            "pretooluse" => 3,
+            "sessionstart" => 4,
+            "stop" | "interrupt" | "stopfailure" | "posttoolusefailure" => 5,
+            "taskcompleted" => 6,
+            "userpromptsubmit" | "beforesubmitprompt" => 7,
+            "sessionend" => 8,
+            _ => return None,
+        })
+    }
     pub fn approval(&self) -> bool {
         match self.tool.as_str() {
             "claude" | "codex" => self.event == "PermissionRequest",
@@ -65,7 +107,7 @@ impl HookEvent {
         }
     }
     pub fn validate(&self) -> Result<()> {
-        if !["claude", "codex", "cursor", "kimi"].contains(&self.tool.as_str())
+        if !SUPPORTED_TOOLS.contains(&self.tool.as_str())
             || self.event_id.is_empty()
             || self.event_id.len() > 128
             || self.session_id.is_empty()
@@ -83,6 +125,10 @@ impl HookEvent {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
+    #[serde(skip)]
+    terminal: Option<Terminal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<ExecutionHost>,
     pub tool: String,
     pub session_id: String,
     pub cwd: String,
@@ -109,6 +155,12 @@ pub struct Controller {
     pub approvals: VecDeque<Approval>,
     pub selected_request_id: Option<String>,
     pub learning: Option<String>,
+    #[serde(skip)]
+    pub learning_until: Option<std::time::Instant>,
+    #[serde(skip)]
+    slots: [Option<(String, String)>; 4],
+    #[serde(skip)]
+    pub(crate) focus: Option<(Terminal, std::time::Instant)>,
 }
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -117,8 +169,67 @@ pub fn now_ms() -> u64 {
         .as_millis() as u64
 }
 impl Controller {
+    /// Preserve surviving slots while outstanding approvals take priority over completed work.
+    pub(crate) fn presentation_slots(&mut self) -> [u8; 4] {
+        let candidates: Vec<_> = ["waiting", "working", "done"]
+            .iter()
+            .enumerate()
+            .flat_map(|(i, status)| {
+                self.sessions
+                    .iter()
+                    .filter(move |s| s.status == *status)
+                    .map(move |s| ((s.tool.clone(), s.session_id.clone()), [2, 1, 3][i]))
+            })
+            .take(4)
+            .collect();
+        for slot in &mut self.slots {
+            if slot
+                .as_ref()
+                .is_some_and(|id| !candidates.iter().any(|(key, _)| key == id))
+            {
+                *slot = None;
+            }
+        }
+        for (id, _) in &candidates {
+            if !self.slots.iter().flatten().any(|s| s == id)
+                && let Some(slot) = self.slots.iter_mut().find(|s| s.is_none())
+            {
+                *slot = Some(id.clone());
+            }
+        }
+        self.slots.each_ref().map(|slot| {
+            candidates
+                .iter()
+                .find(|(id, _)| slot.as_ref() == Some(id))
+                .map_or(0, |(_, s)| *s)
+        })
+    }
+    pub(crate) fn focused_slot(&self) -> Option<usize> {
+        let (tty, deadline) = self.focus?;
+        if deadline <= std::time::Instant::now() {
+            return None;
+        }
+        let mut matched = self.sessions.iter().filter(|s| {
+            s.terminal == Some(tty) && matches!(s.status.as_str(), "working" | "waiting" | "done")
+        });
+        let target = matched.next()?;
+        if matched.next().is_some() {
+            return None;
+        }
+        self.slots.iter().position(|s| {
+            s.as_ref()
+                .is_some_and(|(tool, id)| tool == &target.tool && id == &target.session_id)
+        })
+    }
     pub fn expire(&mut self) -> bool {
         let mut changed = false;
+        if self
+            .learning_until
+            .is_some_and(|d| d <= std::time::Instant::now())
+        {
+            self.learning_until = None;
+            changed = self.learning.take().is_some();
+        }
         for request in &mut self.approvals {
             if request.decision == "pending" && request.deadline <= std::time::Instant::now() {
                 request.decision = "defer".into();
@@ -128,6 +239,21 @@ impl Controller {
         changed
     }
     pub fn receive(&mut self, context: HookEvent) -> Result<Value> {
+        self.receive_from(context, None)
+    }
+    pub fn receive_from(
+        &mut self,
+        context: HookEvent,
+        host: Option<ExecutionHost>,
+    ) -> Result<Value> {
+        self.receive_at(context, host, None)
+    }
+    pub(crate) fn receive_at(
+        &mut self,
+        context: HookEvent,
+        host: Option<ExecutionHost>,
+        terminal: Option<Terminal>,
+    ) -> Result<Value> {
         context.validate()?;
         self.expire();
         if !self.preferences.enabled {
@@ -155,6 +281,8 @@ impl Controller {
         self.sessions
             .retain(|s| s.tool != context.tool || s.session_id != context.session_id);
         self.sessions.push_front(Session {
+            terminal,
+            host,
             tool: context.tool.clone(),
             session_id: context.session_id.clone(),
             cwd: context.cwd.clone(),
@@ -226,6 +354,7 @@ impl Controller {
         {
             return false;
         }
+        self.expire();
         if let Some(learning) = self.learning.clone() {
             if !(4..=115).contains(&event.usage) || event.usage == 109 {
                 return false;
@@ -267,6 +396,8 @@ impl Controller {
         false
     }
     pub fn deactivate(&mut self) {
+        self.slots = Default::default();
+        self.focus = None;
         self.revision += 1;
         self.preferences.enabled = false;
         self.preferences.allow_automatic = false;
@@ -309,6 +440,60 @@ mod tests {
             summary: "echo hello".into(),
         }
     }
+    #[test]
+    fn terminal_focus_is_unique_local_display_only_and_expires() {
+        let mut c = Controller::default();
+        c.preferences.enabled = true;
+        let tty = Terminal {
+            device: 3,
+            process_group: 27,
+            leader_started_seconds: 42,
+            leader_started_microseconds: 123456,
+        };
+        c.receive_at(event("codex", "UserPromptSubmit"), None, Some(tty))
+            .unwrap();
+        c.presentation_slots();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(6);
+        c.focus = Some((
+            Terminal {
+                leader_started_seconds: 43,
+                ..tty
+            },
+            until,
+        ));
+        assert_eq!(c.focused_slot(), None);
+        c.focus = Some((tty, until));
+        assert_eq!(c.focused_slot(), Some(0));
+        assert!(!serde_json::to_string(&c).unwrap().contains("leaderStarted"));
+        c.focus = Some((tty, std::time::Instant::now()));
+        assert_eq!(c.focused_slot(), None);
+        c.focus = Some((tty, until));
+        c.receive_at(event("kimi", "UserPromptSubmit"), None, Some(tty))
+            .unwrap();
+        c.presentation_slots();
+        assert_eq!(c.focused_slot(), None);
+        assert_eq!(c.selected_request_id, None);
+    }
+    #[test]
+    fn slots_keep_active_tasks_in_place_and_show_waiters_before_completed_tasks() {
+        let mut controller = Controller::default();
+        controller.preferences.enabled = true;
+        for (i, name) in ["codex", "kimi", "pi", "cline"].iter().enumerate() {
+            controller.receive(event(name, "UserPromptSubmit")).unwrap();
+            assert_eq!(controller.presentation_slots()[i], 1);
+        }
+        controller.receive(event("kimi", "Stop")).unwrap();
+        assert_eq!(controller.presentation_slots(), [1, 3, 1, 1]);
+        controller
+            .receive(event("copilot", "PermissionRequest"))
+            .unwrap();
+        assert_eq!(controller.presentation_slots(), [1, 2, 1, 1]);
+        controller.receive(event("copilot", "SessionEnd")).unwrap();
+        assert_eq!(controller.presentation_slots(), [1, 3, 1, 1]);
+        controller.receive(event("codex", "SessionEnd")).unwrap();
+        assert_eq!(controller.presentation_slots(), [0, 3, 1, 1]);
+    }
+
     #[test]
     fn only_permission_events_wait_and_decisions_are_once_only() {
         let mut c = Controller::default();
