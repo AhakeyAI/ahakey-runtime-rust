@@ -29,6 +29,9 @@ pub(super) async fn session(
         accept_hdr_async_with_config(stream, validate_upgrade, Some(config)),
     )
     .await??;
+    // Long hardware observations must not block WebSocket pings or runtime events.
+    // Keep them socket-local and bounded. All writes stay on the ordered request path.
+    let mut observations = futures_util::stream::FuturesUnordered::new();
     let mut client = ClientSession::default();
     let auth_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
@@ -46,6 +49,7 @@ pub(super) async fn session(
                     "subscriptionId": client.subscription.as_ref().unwrap().0, "instanceId": runtime.instance_id,
                     "sequence": event.sequence.to_string(), "type": event.kind, "data": event.data }})
             }
+            Some(reply) = observations.next(), if !observations.is_empty() => reply,
             message = socket.next() => {
                 let Some(message) = message else { break; };
                 let text = match message? {
@@ -76,16 +80,16 @@ pub(super) async fn session(
                     }
                 };
                 let started = std::time::Instant::now();
-                let outcome = client.request(&runtime,&token,&request.method,request.params).await;
-                crate::debug::event("ipc.request", || json!({
-                    "method":if request.method == "runtime.hello" || METHODS.contains(&request.method.as_str()) { request.method.as_str() } else { "unknown" },
-                    "durationMs":started.elapsed().as_secs_f64() * 1000.0,
-                    "error":outcome.as_ref().err().map(|error| error.0),
-                }));
-                match outcome {
-                    Ok(result) => json!({"jsonrpc":"2.0", "id":request.id, "result":result}),
-                    Err(error) => failure(json!(request.id), match error.0 { "INVALID_PARAMS" => -32602, "UNSUPPORTED_CAPABILITY" => -32601, _ => -32000 }, error.0),
+                if client.authenticated && observation(&request) && observations.len() < 4 {
+                    observations.push(observe(runtime.clone(),request));
+                    continue;
                 }
+                let outcome = if client.authenticated && observation(&request) {
+                    Err(crate::error::Error("BUSY"))
+                } else {
+                    client.request(&runtime,&token,&request.method,request.params).await
+                };
+                response(started,request.method,request.id,outcome)
             }
         };
         // One writer per connection, always send client.subscription response before queued events.
@@ -96,4 +100,50 @@ pub(super) async fn session(
         .await??;
     }
     Ok(())
+}
+
+fn observation(request: &Request) -> bool {
+    match request.method.as_str() {
+        "voice.handoff" | "voice.initialize" => matches!(
+            request.params["action"].as_str(),
+            Some("prepare" | "verify")
+        ),
+        "voice.setup" => request.params["action"] == "prepare",
+        "device.control" => matches!(
+            request.params["control"]["action"].as_str(),
+            Some("readLights" | "verifyRestore")
+        ),
+        _ => false,
+    }
+}
+async fn observe(runtime: Arc<Runtime>, request: Request) -> Value {
+    let started = std::time::Instant::now();
+    let result = super::dispatch::dispatch(&runtime, &request.method, request.params).await;
+    response(started, request.method, request.id, result)
+}
+fn response(
+    started: std::time::Instant,
+    method: String,
+    id: String,
+    outcome: crate::error::Result<Value>,
+) -> Value {
+    crate::debug::event("ipc.request", || {
+        json!({
+            "method":if method == "runtime.hello" || METHODS.contains(&method.as_str()) { method.as_str() } else { "unknown" },
+            "durationMs":started.elapsed().as_secs_f64() * 1000.0,
+            "error":outcome.as_ref().err().map(|error| error.0),
+        })
+    });
+    match outcome {
+        Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
+        Err(error) => failure(
+            json!(id),
+            match error.0 {
+                "INVALID_PARAMS" => -32602,
+                "UNSUPPORTED_CAPABILITY" => -32601,
+                _ => -32000,
+            },
+            error.0,
+        ),
+    }
 }
