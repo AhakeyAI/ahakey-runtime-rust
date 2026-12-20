@@ -121,6 +121,12 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy --target "$RUST_TARGET"
           rustup default stable
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          shared-key: runtime-package-${{ matrix.target }}
+          workspaces: source -> target
+          # A manual preview on main can warm the cache for future tags.
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.release_tag }}
       - name: Check formatting
         run: cargo fmt --check
       - name: Check release packager

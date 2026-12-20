@@ -9,6 +9,8 @@ Workflow: [Runtime CD](../../.github/workflows/release.yml). Rust Build CI check
 | Push a `v*` tag | Publish only installers and automatically generated release notes after every platform passes |
 | Run workflow with an existing `release_tag` | Rebuild the original tagged source with current packaging tools and update that Release without moving its tag |
 
+CI and packaging use separate Rust dependency caches per platform. Pull requests only restore caches. A manual development build on `main` can warm the target-specific caches for tag builds, which only restore them.
+
 ## Installation
 
 | Platform | Filename suffix | Install and run |
