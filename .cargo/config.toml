@@ -1,0 +1,2 @@
+[alias]
+quick = "test --locked --test runtime smoke_"

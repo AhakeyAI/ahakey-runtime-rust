@@ -94,6 +94,10 @@ PY
 
 ## 开发
 
+在仓库根目录运行 `cargo quick`，用模拟设备快速检查按键语音、审批、配置写入、OLED 和断线恢复等核心流程。它复用全量回归中以 `smoke_` 开头的 16 项集成测试。只测某个模块时用 `cargo test --locked --test runtime hooks::`，把 `hooks` 换成对应模块名。
+
+提交前运行全量回归和静态检查。macOS 真机蓝牙扫描需单独运行 `cargo test --locked --test ble_discovery -- --ignored`。
+
 ```sh
 cargo fmt --check
 cargo test --locked

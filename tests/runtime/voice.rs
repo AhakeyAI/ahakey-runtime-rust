@@ -34,7 +34,7 @@ fn key(pressed: bool) -> InputMessage {
 }
 
 #[tokio::test]
-async fn hardware_events_drive_voice_without_a_studio_subscriber_and_disconnect_cancels() {
+async fn smoke_hardware_events_drive_voice_without_a_studio_subscriber_and_disconnect_cancels() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = Runtime::open(dir.path().join("state.json")).await.unwrap();
     let (sender, mut receiver) = mpsc::channel(32);

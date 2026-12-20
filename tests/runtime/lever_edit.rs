@@ -133,13 +133,7 @@ async fn setup() -> (tempfile::TempDir, Arc<Runtime>, Arc<Mutex<State>>) {
         )
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while runtime.subscribe().await.0["devices"][0]["connectionState"] != "ready" {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    super::support::ready(&runtime).await;
     (dir, runtime, shared)
 }
 fn request(baseline: [Position; 2], positions: [Position; 2]) -> Edit {
@@ -154,20 +148,10 @@ fn request(baseline: [Position; 2], positions: [Position; 2]) -> Edit {
 async fn finish(runtime: &Runtime, request: Edit) -> ahakey_runtime_rust::operation::Operation {
     let id = request.operation_id.clone();
     runtime.edit_lever(request).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            let op = runtime.operation(&id).await.unwrap();
-            if op.terminal() {
-                return op;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap()
+    super::support::terminal(runtime, &id).await
 }
 #[tokio::test]
-async fn confirmed_write_is_scoped_durable_and_deduplicated() {
+async fn smoke_confirmed_write_is_scoped_durable_and_deduplicated() {
     let (dir, runtime, shared) = setup().await;
     let before = runtime.configuration("x1").await.unwrap().base_token;
     let req = request(defaults(), [pos(2), pos(0)]);
@@ -270,24 +254,14 @@ fn invalid_target_cannot_enter_the_journal() {
     assert!(serde_json::from_value::<Edit>(missing).is_err());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_unanswered_write_times_out_and_invalidates_the_connection() {
     let (_dir, runtime, shared) = setup().await;
     shared.lock().unwrap().stall_write = true;
     let req = request(defaults(), [pos(2), pos(0)]);
-    let id = req.operation_id.clone();
-    runtime.edit_lever(req).await.unwrap();
-    let op = tokio::time::timeout(Duration::from_secs(7), async {
-        loop {
-            let op = runtime.operation(&id).await.unwrap();
-            if op.terminal() {
-                return op;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let start = tokio::time::Instant::now();
+    let op = finish(&runtime, req).await;
+    assert!(start.elapsed() >= Duration::from_secs(5));
     assert_eq!(op.error_code.as_deref(), Some("DEVICE_TIMEOUT"));
     assert_eq!(op.effect, "unknown");
     assert!(op.lever_receipt.is_none());

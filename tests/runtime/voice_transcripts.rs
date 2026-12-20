@@ -1,11 +1,10 @@
-use ahakey_runtime_rust::{ipc, runtime::Runtime, voice::transcripts::Request};
+use super::support::{Client, serve};
+use ahakey_runtime_rust::{runtime::Runtime, voice::transcripts::Request};
 use serde_json::json;
-use tokio::{net::TcpListener, sync::mpsc};
-#[path = "runtime/support/client.rs"]
-mod client;
+use tokio::sync::mpsc;
 
 #[tokio::test]
-async fn authenticated_transcript_review_copy_receipt_and_private_lifetime() {
+async fn smoke_authenticated_transcript_review_copy_receipt_and_private_lifetime() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("state.json");
     let runtime = Runtime::open(path.clone()).await.unwrap();
@@ -18,10 +17,8 @@ async fn authenticated_transcript_review_copy_receipt_and_private_lifetime() {
     rx.recv().await.unwrap();
     let id = started.session_id.unwrap();
     runtime.voice_event(json!({"type":"final","sessionId":id,"text":"latest private phrase","previousText":"earlier private phrase","requiresReview":true})).await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(ipc::serve(listener, runtime.clone(), "test-token".into()));
-    let mut client = client::Client::open(&endpoint).await;
+    let (endpoint, server) = serve(&runtime).await;
+    let mut client = Client::open(&endpoint).await;
     assert!(
         client
             .call("voice.transcript", json!({"action":"read","id":id}))

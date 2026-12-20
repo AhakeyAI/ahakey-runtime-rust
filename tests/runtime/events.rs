@@ -54,9 +54,7 @@ async fn hardware_notifications_reach_websocket_without_waiting_for_status_poll(
         None,
     )
     .await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(ipc::serve(listener, runtime.clone(), "test-token".into()));
+    let (endpoint, server) = serve(&runtime).await;
     let mut client = Client::open(&endpoint).await;
     client.hello().await;
     client.subscribe().await;

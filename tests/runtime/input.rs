@@ -4,7 +4,7 @@ use ahakey_runtime_rust::{
 };
 
 #[tokio::test]
-async fn input_snapshot_recovers_held_keys_and_permission_loss_clears_them() {
+async fn smoke_input_snapshot_recovers_held_keys_and_permission_loss_clears_them() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = Runtime::open(directory.path().join("journal.json"))
         .await

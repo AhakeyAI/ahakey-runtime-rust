@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn restart_marks_unfinished_operations_unknown_and_corrupt_storage_is_rejected() {
+async fn smoke_restart_marks_unfinished_operations_unknown_and_corrupt_storage_is_rejected() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("journal.json");
     let record = |id: &str, status: &str| {

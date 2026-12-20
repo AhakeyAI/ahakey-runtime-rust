@@ -1,3 +1,4 @@
+use super::support::{ready, settle};
 use ahakey_runtime_rust::{
     ahakey::{device::AhaKey, hardware::Hardware, state::HardwareState},
     configuration::Configuration,
@@ -7,10 +8,7 @@ use ahakey_runtime_rust::{
     runtime::Runtime,
 };
 use async_trait::async_trait;
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, watch};
 
 struct DeviceState {
@@ -150,28 +148,6 @@ impl Hardware for Keyboard {
         Ok(actual)
     }
 }
-async fn ready(runtime: &Runtime) {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while runtime.subscribe().await.0["devices"][0]["connectionState"] != "ready" {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
-}
-async fn settle(runtime: &Runtime, id: &str) -> Operation {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let op = runtime.operation(id).await.unwrap();
-            if op.terminal() || op.status == "paused" {
-                return op;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap()
-}
 async fn setup() -> (
     tempfile::TempDir,
     Arc<Runtime>,
@@ -296,7 +272,7 @@ async fn transport_rechecks_target_after_batch_preflight() {
     assert!(state.lock().unwrap().writes.is_empty());
     runtime.shutdown().await;
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn partial_failure_preserves_receipts_and_resume_skips_confirmed_slots() {
     let (_dir, runtime, state, request) = setup().await;
     state.lock().unwrap().fail = Some(10);
@@ -314,7 +290,7 @@ async fn partial_failure_preserves_receipts_and_resume_skips_confirmed_slots() {
     assert_eq!(state.lock().unwrap().writes, vec![9, 10, 10, 11]);
     runtime.shutdown().await;
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn lost_commit_ack_is_verified_without_rewriting_on_resume() {
     let (_dir, runtime, state, request) = setup().await;
     {
@@ -335,7 +311,7 @@ async fn lost_commit_ack_is_verified_without_rewriting_on_resume() {
     assert_eq!(state.lock().unwrap().writes, vec![9, 10, 11]);
     runtime.shutdown().await;
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn externally_changed_confirmed_slot_blocks_resume_before_any_more_writes() {
     let (_dir, runtime, state, request) = setup().await;
     state.lock().unwrap().fail = Some(10);
@@ -363,7 +339,7 @@ async fn mismatched_readback_never_produces_a_receipt() {
     runtime.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn confirmed_resume_targets_are_rechecked_before_receipting_noop() {
     let (_dir, runtime, state, request) = setup().await;
     state.lock().unwrap().fail = Some(10);

@@ -67,7 +67,12 @@
 
 ## 测试与辅助代码
 
-`tests/runtime.rs` 汇总 `tests/runtime/` 内按配置、WebSocket、设备事件、OLED、改键和存储分组的集成测试。`support/` 集中放置客户端、启动辅助、图片样本生成器及共享测试设备。其余输入、发现、诊断、协议及配置读回测试保持各自独立。
+`tests/runtime/main.rs` 把模拟设备、输入、语音、审批、配置、OLED 和 WebSocket 等集成测试合并到一个测试程序，按模块并行运行。`support/` 共享客户端、事件等待、图片样本和测试设备。模拟超时与重连使用 Tokio 虚拟时钟，网络与子进程测试使用真实时钟。
+
+- `cargo quick` 在仓库根目录运行带 `smoke_` 前缀的核心用例。
+- `cargo test --locked --test runtime hooks::` 单独运行审批模块。将 `hooks::` 换为 `voice_gestures::` 即可测试语音按键。
+- `cargo test --locked` 运行完整自动回归，包含快测。
+- `tests/ble_discovery.rs` 保留独立的 macOS 真机蓝牙扫描，需授权后运行 `cargo test --locked --test ble_discovery -- --ignored`。
 
 `examples/` 是开发者调用示例；`scripts/` 是联调和诊断工具；`native/macos/` 保留原生输入 helper。它们与生产 Rust 模块分别维护。
 

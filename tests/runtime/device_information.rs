@@ -1,3 +1,4 @@
+use super::support::until;
 use ahakey_runtime_rust::{
     ahakey::{
         device::AhaKey,
@@ -11,7 +12,6 @@ use ahakey_runtime_rust::{
 };
 use async_trait::async_trait;
 use serde_json::Value;
-use std::time::Duration;
 
 struct IdentifiedDevice {
     id: String,
@@ -64,23 +64,6 @@ impl Hardware for IdentifiedDevice {
         panic!("identity observation must not write")
     }
 }
-async fn until(runtime: &Runtime, predicate: impl Fn(&Value) -> bool) -> Value {
-    let (initial, mut events) = runtime.subscribe().await;
-    if predicate(&initial) {
-        return initial;
-    }
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            events.recv().await.unwrap();
-            let snapshot = runtime.subscribe().await.0;
-            if predicate(&snapshot) {
-                return snapshot;
-            }
-        }
-    })
-    .await
-    .expect("device state transition")
-}
 fn device<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
     snapshot["devices"]
         .as_array()
@@ -90,7 +73,7 @@ fn device<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
         .unwrap()
 }
 #[tokio::test]
-async fn identity_and_query_evidence_are_isolated_per_device_and_connection() {
+async fn smoke_identity_and_query_evidence_are_isolated_per_device_and_connection() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = Runtime::open(directory.path().join("state.json"))
         .await

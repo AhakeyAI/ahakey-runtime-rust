@@ -94,13 +94,10 @@ async fn concurrent_admission_is_atomic_and_canonical_retries_are_idempotent() {
     );
     assert_eq!(terminal(&runtime, "one").await.status, "completed");
     runtime.connect("test-x1", false).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while runtime.subscribe().await.0["devices"][0]["connectionState"] != "disconnected" {
-            tokio::task::yield_now().await;
-        }
+    until(&runtime, |s| {
+        s["devices"][0]["connectionState"] == "disconnected"
     })
-    .await
-    .unwrap();
+    .await;
     let disconnected = runtime.configuration("test-x1").await.unwrap();
     assert!(disconnected.configuration.is_none());
     assert_ne!(disconnected.base_token, token);
@@ -169,17 +166,7 @@ async fn real_device_baseline_requires_explicit_complete_initialization() {
         Some(Configuration::mock_defaults()),
     )
     .await;
-    let operation = tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let snapshot = runtime.subscribe().await.0;
-            if let Some(id) = snapshot["operations"][0]["operationId"].as_str() {
-                break id.to_owned();
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    let operation = first_operation_id(&runtime).await;
     assert_eq!(terminal(&runtime, &operation).await.status, "completed");
     assert_eq!(
         runtime

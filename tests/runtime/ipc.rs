@@ -1,11 +1,9 @@
 use super::*;
 
 #[tokio::test]
-async fn websocket_auth_save_disconnect_recovery_and_event_order() {
+async fn smoke_websocket_auth_save_disconnect_recovery_and_event_order() {
     let (directory, runtime) = setup(Box::<MockX1>::default(), true, None).await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(ipc::serve(listener, runtime.clone(), "test-token".into()));
+    let (endpoint, server) = serve(&runtime).await;
     let mut writer = Client::open(&endpoint).await;
     assert_eq!(
         writer.subscribe().await["error"]["data"]["code"],
@@ -113,11 +111,9 @@ async fn websocket_auth_save_disconnect_recovery_and_event_order() {
 }
 
 #[tokio::test]
-async fn rejects_browser_origin_wrong_token_and_unknown_mutation_fields() {
+async fn smoke_rejects_browser_origin_wrong_token_and_unknown_mutation_fields() {
     let (_directory, runtime) = setup(Box::<MockX1>::default(), true, None).await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(ipc::serve(listener, runtime.clone(), "test-token".into()));
+    let (endpoint, server) = serve(&runtime).await;
     let mut request = endpoint.clone().into_client_request().unwrap();
     request
         .headers_mut()

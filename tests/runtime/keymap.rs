@@ -1,13 +1,11 @@
 use super::*;
 
 #[tokio::test]
-async fn keymap_ipc_works_without_full_configuration_and_survives_restart() {
+async fn smoke_keymap_ipc_works_without_full_configuration_and_survives_restart() {
     let (directory, runtime) = setup(Box::<MockX1>::default(), false, None).await;
     let document = runtime.configuration("test-x1").await.unwrap();
     assert!(document.configuration.is_none());
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(ipc::serve(listener, runtime.clone(), "test-token".into()));
+    let (endpoint, server) = serve(&runtime).await;
     let mut client = Client::open(&endpoint).await;
     client.hello().await;
     let request = json!({"operationId":"keys-only", "deviceId":"test-x1",

@@ -43,7 +43,7 @@ K1 动作强制要求真实路由读回，不能以 ACK-only 完成。局部修�
 
 ## 验证
 
-`tests/configuration_transaction.rs` 还覆盖编辑基线经过缓存刷新、动作描述联合保存、描述单独修改不重写动作、覆盖后的再次冲突、旧固件 ACK 与已支持读回时禁止无基线绕过、WebSocket 编辑契约，以及字段边界暂停、原任务重启恢复、在途日志恢复、丢失字段/保存 ACK、保存时回退旧值、连续写入保持读回核验、外部冲突、完整模式的字段核验和 WebSocket pause/resume。`src/ahakey/x1/commands.rs::transaction_plan` 定义型号专属分组，`src/ahakey/x1/k1.rs` 负责 K1 独立存储事务；Runtime 不解析硬件帧。
+`tests/runtime/configuration_transaction.rs` 还覆盖编辑基线经过缓存刷新、动作描述联合保存、描述单独修改不重写动作、覆盖后的再次冲突、旧固件 ACK 与已支持读回时禁止无基线绕过、WebSocket 编辑契约，以及字段边界暂停、原任务重启恢复、在途日志恢复、丢失字段/保存 ACK、保存时回退旧值、连续写入保持读回核验、外部冲突、完整模式的字段核验和 WebSocket pause/resume。`src/ahakey/x1/commands.rs::transaction_plan` 定义型号专属分组，`src/ahakey/x1/k1.rs` 负责 K1 独立存储事务；Runtime 不解析硬件帧。
 
 ## 按字段选择读回
 

@@ -1,3 +1,4 @@
+use super::support::{Client, first_operation_id, ready, serve, settle, wait_read};
 use ahakey_runtime_rust::{
     ahakey::{device::AhaKey, hardware::Hardware, state::HardwareState},
     configuration::{
@@ -7,7 +8,7 @@ use ahakey_runtime_rust::{
         transaction::Plan,
     },
     error::{Error, Result},
-    operation::{Mutation, Operation},
+    operation::Mutation,
     runtime::Runtime,
 };
 use async_trait::async_trait;
@@ -211,31 +212,6 @@ impl Hardware for Device {
         }
     }
 }
-async fn ready(runtime: &Runtime) {
-    tokio::time::timeout(Duration::from_secs(8), async {
-        loop {
-            if runtime.subscribe().await.0["devices"][0]["connectionState"] == "ready" {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
-}
-async fn stopped(runtime: &Runtime, id: &str) -> Operation {
-    tokio::time::timeout(Duration::from_secs(8), async {
-        loop {
-            let op = runtime.operation(id).await.unwrap();
-            if op.terminal() || op.status == "paused" {
-                break op;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap()
-}
 async fn first_write(device: &Device) {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -304,23 +280,12 @@ async fn editor_baseline_survives_cache_refresh_and_returns_the_conflicting_key(
     let runtime = open(directory.path().join("state.json"), &device).await;
     let baseline = editor_key(&device);
     device.config.lock().unwrap().modes[0].keys[1].description = "External".into();
-    runtime.read_configuration("transaction-x1").await.unwrap();
-    tokio::time::timeout(Duration::from_secs(8), async {
-        loop {
-            let document = runtime.configuration("transaction-x1").await.unwrap();
-            if document.read.is_some_and(|read| read.status == "completed") {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    refresh(&runtime).await;
     runtime
         .apply_keymap(editor_request(&runtime, "editor-conflict", baseline).await)
         .await
         .unwrap();
-    let result = stopped(&runtime, "editor-conflict").await;
+    let result = settle(&runtime, "editor-conflict").await;
     assert_eq!(result.error_code.as_deref(), Some("CONFIGURATION_CONFLICT"));
     assert_eq!(result.effect, "none");
     assert!(device.writes.lock().unwrap().is_empty());
@@ -344,7 +309,7 @@ async fn editor_saves_action_and_description_together_and_verifies_both() {
         .apply_keymap(editor_request(&runtime, "editor-save", editor_key(&device)).await)
         .await
         .unwrap();
-    let result = stopped(&runtime, "editor-save").await;
+    let result = settle(&runtime, "editor-save").await;
     assert_eq!(result.status, "completed");
     let progress = result.configuration_progress.unwrap();
     assert_eq!((progress.fields_total, progress.fields_verified), (2, 2));
@@ -380,7 +345,7 @@ async fn editor_overwrite_is_bound_to_the_reviewed_value_and_rechecks_again() {
         .apply_keymap(editor_request(&runtime, "review-stale", reviewed).await)
         .await
         .unwrap();
-    let conflict = stopped(&runtime, "review-stale").await;
+    let conflict = settle(&runtime, "review-stale").await;
     assert_eq!(
         conflict.error_code.as_deref(),
         Some("CONFIGURATION_CONFLICT")
@@ -391,10 +356,7 @@ async fn editor_overwrite_is_bound_to_the_reviewed_value_and_rechecks_again() {
         .apply_keymap(editor_request(&runtime, "review-current", editor_key(&device)).await)
         .await
         .unwrap();
-    assert_eq!(
-        stopped(&runtime, "review-current").await.status,
-        "completed"
-    );
+    assert_eq!(settle(&runtime, "review-current").await.status, "completed");
     runtime.shutdown().await;
 }
 
@@ -415,7 +377,7 @@ async fn editor_unverified_confirmation_cannot_bypass_a_readable_key() {
         )
         .await
         .unwrap();
-    let result = stopped(&runtime, "no-baseline").await;
+    let result = settle(&runtime, "no-baseline").await;
     assert_eq!(
         result.error_code.as_deref(),
         Some("CONFIGURATION_UNVERIFIABLE")
@@ -443,7 +405,7 @@ async fn editor_legacy_confirmation_has_only_ack_evidence() {
         )
         .await
         .unwrap();
-    let result = stopped(&runtime, "legacy-editor").await;
+    let result = settle(&runtime, "legacy-editor").await;
     assert_eq!(result.status, "completed");
     let progress = result.configuration_progress.unwrap();
     assert_eq!(
@@ -475,7 +437,7 @@ async fn editor_description_only_change_preserves_the_action_without_rewriting_i
         .clone();
     runtime.apply_keymap(request).await.unwrap();
     assert_eq!(
-        stopped(&runtime, "only-description").await.status,
+        settle(&runtime, "only-description").await.status,
         "completed"
     );
     let writes = device.writes.lock().unwrap().clone();
@@ -487,72 +449,38 @@ async fn editor_description_only_change_preserves_the_action_without_rewriting_i
 
 #[tokio::test]
 async fn websocket_editor_requires_baseline_and_delivers_the_typed_conflict_receipt() {
-    use futures_util::{SinkExt, StreamExt};
-    use serde_json::{Value, json};
-    use tokio_tungstenite::{connect_async, tungstenite::Message};
+    use serde_json::json;
     let directory = tempfile::tempdir().unwrap();
     let device = Device::new();
     device.block_at.store(0, Ordering::SeqCst);
     let runtime = open(directory.path().join("state.json"), &device).await;
     let request = editor_request(&runtime, "wire-editor", editor_key(&device)).await;
     device.config.lock().unwrap().modes[0].keys[1].description = "External".into();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(ahakey_runtime_rust::ipc::serve(
-        listener,
-        runtime.clone(),
-        "token".into(),
-    ));
-    let (mut socket, _) = connect_async(endpoint).await.unwrap();
+    let (endpoint, server) = serve(&runtime).await;
+    let mut client = Client::open(&endpoint).await;
+    let hello = client.hello().await;
+    assert!(hello.get("error").is_none(), "{hello}");
     let mut missing_baseline = json!(request);
     missing_baseline["keys"][0]
         .as_object_mut()
         .unwrap()
         .remove("baseline");
-    for (id, method, params) in [
-        (
-            "hello",
-            "runtime.hello",
-            json!({"protocol":{"major":1,"minor":0},"client":{"name":"editor-test","version":"1","kind":"studio"},"token":"token"}),
-        ),
-        ("invalid", "keymap.edit", missing_baseline),
-        ("apply", "keymap.edit", json!(request)),
-        (
-            "receipt",
-            "operation.get",
-            json!({"operationId":"wire-editor"}),
-        ),
-    ] {
-        if id == "receipt" {
-            stopped(&runtime, "wire-editor").await;
-        }
-        socket
-            .send(Message::Text(
-                json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
-                    .to_string()
-                    .into(),
-            ))
-            .await
-            .unwrap();
-        let Message::Text(text) = socket.next().await.unwrap().unwrap() else {
-            panic!("response")
-        };
-        let reply: Value = serde_json::from_str(&text).unwrap();
-        if id == "invalid" {
-            assert!(reply.get("error").is_some());
-        } else {
-            assert!(reply.get("error").is_none(), "{reply}");
-        }
-        if id == "receipt" {
-            assert_eq!(
-                reply["result"]["keymapConflict"]["current"]["description"],
-                "External"
-            );
-            assert_eq!(reply["result"]["effect"], "none");
-        }
-    }
+    let invalid = client.call("keymap.edit", missing_baseline).await;
+    assert!(invalid.get("error").is_some(), "{invalid}");
+    let accepted = client.call("keymap.edit", json!(request)).await;
+    assert!(accepted.get("error").is_none(), "{accepted}");
+    settle(&runtime, "wire-editor").await;
+    let reply = client
+        .call("operation.get", json!({"operationId":"wire-editor"}))
+        .await;
+    assert!(reply.get("error").is_none(), "{reply}");
+    assert_eq!(
+        reply["result"]["keymapConflict"]["current"]["description"],
+        "External"
+    );
+    assert_eq!(reply["result"]["effect"], "none");
     assert!(device.writes.lock().unwrap().is_empty());
-    socket.close(None).await.unwrap();
+    client.socket.close(None).await.unwrap();
     server.abort();
     let _ = server.await;
     runtime.shutdown().await;
@@ -589,7 +517,7 @@ async fn first_write_checks_the_device_before_overwriting_an_external_key_edit()
         })
         .await
         .unwrap();
-    let operation = stopped(&runtime, "first-write-conflict").await;
+    let operation = settle(&runtime, "first-write-conflict").await;
     assert_eq!(
         operation.error_code.as_deref(),
         Some("CONFIGURATION_CONFLICT")
@@ -607,7 +535,7 @@ async fn first_write_checks_the_device_before_overwriting_an_external_key_edit()
 }
 
 #[tokio::test]
-async fn first_write_checks_every_target_before_writing_the_first_field() {
+async fn smoke_first_write_checks_every_target_before_writing_the_first_field() {
     let directory = tempfile::tempdir().unwrap();
     let device = Device::new();
     device.block_at.store(0, Ordering::SeqCst);
@@ -615,7 +543,7 @@ async fn first_write_checks_every_target_before_writing_the_first_field() {
     let brightness = device.config.lock().unwrap().device.brightness_percent;
     device.config.lock().unwrap().modes[0].keys[1].description = "External".into();
     patch(&runtime, "first-patch-conflict").await;
-    let operation = stopped(&runtime, "first-patch-conflict").await;
+    let operation = settle(&runtime, "first-patch-conflict").await;
     assert_eq!(
         operation.error_code.as_deref(),
         Some("CONFIGURATION_CONFLICT")
@@ -639,10 +567,7 @@ async fn first_write_preserves_external_edits_outside_the_target_fields() {
     let runtime = open(directory.path().join("state.json"), &device).await;
     device.config.lock().unwrap().modes[3].keys[2].description = "Keep external".into();
     patch(&runtime, "unrelated-edit").await;
-    assert_eq!(
-        stopped(&runtime, "unrelated-edit").await.status,
-        "completed"
-    );
+    assert_eq!(settle(&runtime, "unrelated-edit").await.status, "completed");
     let config = device.config.lock().unwrap().clone();
     assert_eq!(config.modes[3].keys[2].description, "Keep external");
     assert_eq!(config.modes[0].keys[1].description, "Continue");
@@ -680,7 +605,7 @@ async fn successive_keymaps_keep_a_fresh_verified_readback_baseline() {
             })
             .await
             .unwrap();
-        let operation = stopped(&runtime, &id).await;
+        let operation = settle(&runtime, &id).await;
         assert_eq!(operation.status, "completed");
         let progress = operation.configuration_progress.unwrap();
         assert!(progress.save_acknowledged);
@@ -709,23 +634,7 @@ async fn save_ack_cannot_complete_a_keymap_that_reverts_during_save() {
     // Invalidating the failed baseline must not downgrade the next write to ACK-only.
     for attempt in 0..2 {
         if attempt > 0 {
-            runtime.read_configuration("transaction-x1").await.unwrap();
-            tokio::time::timeout(Duration::from_secs(5), async {
-                loop {
-                    if runtime
-                        .configuration("transaction-x1")
-                        .await
-                        .unwrap()
-                        .read
-                        .is_some_and(|read| read.status == "completed")
-                    {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            })
-            .await
-            .unwrap();
+            refresh(&runtime).await;
         }
         let base_token = runtime
             .configuration("transaction-x1")
@@ -751,7 +660,7 @@ async fn save_ack_cannot_complete_a_keymap_that_reverts_during_save() {
             })
             .await
             .unwrap();
-        let operation = stopped(&runtime, &format!("save-reverted-voice-{attempt}")).await;
+        let operation = settle(&runtime, &format!("save-reverted-voice-{attempt}")).await;
         assert_eq!(operation.status, "paused");
         assert_eq!(
             operation.error_code.as_deref(),
@@ -794,7 +703,7 @@ async fn save_ack_cannot_complete_a_keymap_that_reverts_during_save() {
                 })
                 .await
                 .unwrap();
-            let retry = stopped(&runtime, "unreviewed-retry").await;
+            let retry = settle(&runtime, "unreviewed-retry").await;
             assert_eq!(retry.status, "failed");
             assert_eq!(
                 retry.error_code.as_deref(),
@@ -818,7 +727,7 @@ async fn pause_survives_restart_and_resume_skips_verified_field_then_saves() {
     first_write(&device).await;
     runtime.pause_operation("resume-fields").await.unwrap();
     device.gate.add_permits(1);
-    let paused = stopped(&runtime, "resume-fields").await;
+    let paused = settle(&runtime, "resume-fields").await;
     assert_eq!(paused.status, "paused");
     assert_eq!(
         paused.configuration_progress.unwrap().fields_acknowledged,
@@ -838,7 +747,7 @@ async fn pause_survives_restart_and_resume_skips_verified_field_then_saves() {
         "no replay on startup"
     );
     runtime.resume_operation("resume-fields").await.unwrap();
-    let complete = stopped(&runtime, "resume-fields").await;
+    let complete = settle(&runtime, "resume-fields").await;
     assert_eq!(complete.status, "completed");
     let progress = complete.configuration_progress.unwrap();
     assert_eq!(progress.fields_verified, 2);
@@ -899,10 +808,10 @@ async fn pause_finishes_clear_set_pair_and_does_not_start_next_key() {
     first_write(&device).await;
     runtime.pause_operation("keys").await.unwrap();
     device.gate.add_permits(1);
-    assert_eq!(stopped(&runtime, "keys").await.status, "paused");
+    assert_eq!(settle(&runtime, "keys").await.status, "paused");
     assert_eq!(device.writes.lock().unwrap().len(), 2);
     runtime.resume_operation("keys").await.unwrap();
-    assert_eq!(stopped(&runtime, "keys").await.status, "completed");
+    assert_eq!(settle(&runtime, "keys").await.status, "completed");
     assert_eq!(
         device.writes.lock().unwrap().len(),
         5,
@@ -920,10 +829,10 @@ async fn external_change_pauses_before_any_resume_write_and_preserves_newer_valu
     first_write(&device).await;
     runtime.pause_operation("conflict").await.unwrap();
     device.gate.add_permits(1);
-    stopped(&runtime, "conflict").await;
+    settle(&runtime, "conflict").await;
     device.config.lock().unwrap().modes[0].keys[1].description = "External edit".into();
     runtime.resume_operation("conflict").await.unwrap();
-    let conflict = stopped(&runtime, "conflict").await;
+    let conflict = settle(&runtime, "conflict").await;
     assert_eq!(conflict.status, "paused");
     assert_eq!(
         conflict.error_code.as_deref(),
@@ -937,7 +846,7 @@ async fn external_change_pauses_before_any_resume_write_and_preserves_newer_valu
     runtime.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn lost_ack_is_reconciled_from_device_without_replaying_successful_field() {
     let directory = tempfile::tempdir().unwrap();
     let device = Device::new();
@@ -945,12 +854,12 @@ async fn lost_ack_is_reconciled_from_device_without_replaying_successful_field()
     device.fail_at.store(1, Ordering::SeqCst);
     let runtime = open(directory.path().join("state.json"), &device).await;
     patch(&runtime, "lost-ack").await;
-    let paused = stopped(&runtime, "lost-ack").await;
+    let paused = settle(&runtime, "lost-ack").await;
     assert_eq!(paused.status, "paused");
     assert_eq!(paused.effect, "unknown");
     ready(&runtime).await;
     runtime.resume_operation("lost-ack").await.unwrap();
-    assert_eq!(stopped(&runtime, "lost-ack").await.status, "completed");
+    assert_eq!(settle(&runtime, "lost-ack").await.status, "completed");
     assert_eq!(
         device
             .writes
@@ -981,7 +890,7 @@ async fn in_flight_journal_recovers_as_paused_and_never_replays_without_resume()
     );
     runtime.pause_operation("interrupted").await.unwrap();
     device.gate.add_permits(1);
-    stopped(&runtime, "interrupted").await;
+    settle(&runtime, "interrupted").await;
     runtime.shutdown().await;
     drop(runtime);
     std::fs::write(&path, crash_bytes).unwrap();
@@ -992,7 +901,7 @@ async fn in_flight_journal_recovers_as_paused_and_never_replays_without_resume()
     assert_eq!(recovered.error_code.as_deref(), Some("RUNTIME_RESTARTED"));
     assert_eq!(device.writes.lock().unwrap().len(), 1);
     runtime.resume_operation("interrupted").await.unwrap();
-    assert_eq!(stopped(&runtime, "interrupted").await.status, "completed");
+    assert_eq!(settle(&runtime, "interrupted").await.status, "completed");
     assert_eq!(
         device
             .writes
@@ -1006,7 +915,7 @@ async fn in_flight_journal_recovers_as_paused_and_never_replays_without_resume()
     runtime.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn lost_save_ack_retries_save_only_after_readback() {
     let directory = tempfile::tempdir().unwrap();
     let device = Device::new();
@@ -1014,12 +923,12 @@ async fn lost_save_ack_retries_save_only_after_readback() {
     device.fail_at.store(3, Ordering::SeqCst);
     let runtime = open(directory.path().join("state.json"), &device).await;
     patch(&runtime, "save-ack").await;
-    let paused = stopped(&runtime, "save-ack").await;
+    let paused = settle(&runtime, "save-ack").await;
     assert_eq!(paused.status, "paused");
     assert!(!paused.configuration_progress.unwrap().save_acknowledged);
     ready(&runtime).await;
     runtime.resume_operation("save-ack").await.unwrap();
-    let complete = stopped(&runtime, "save-ack").await;
+    let complete = settle(&runtime, "save-ack").await;
     assert_eq!(complete.status, "completed");
     assert!(complete.configuration_progress.unwrap().save_acknowledged);
     assert_eq!(
@@ -1037,57 +946,26 @@ async fn lost_save_ack_retries_save_only_after_readback() {
 
 #[tokio::test]
 async fn websocket_can_pause_and_resume_configuration_under_the_original_id() {
-    use futures_util::{SinkExt, StreamExt};
-    use serde_json::{Value, json};
-    use tokio_tungstenite::{connect_async, tungstenite::Message};
+    use serde_json::json;
     let directory = tempfile::tempdir().unwrap();
     let device = Device::new();
     let runtime = open(directory.path().join("state.json"), &device).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(ahakey_runtime_rust::ipc::serve(
-        listener,
-        runtime.clone(),
-        "test-token".into(),
-    ));
-    let (mut socket, _) = connect_async(endpoint).await.unwrap();
+    let (endpoint, server) = serve(&runtime).await;
+    let mut client = Client::open(&endpoint).await;
+    let hello = client.hello().await;
+    assert!(hello.get("error").is_none(), "{hello}");
     patch(&runtime, "wire-control").await;
     first_write(&device).await;
-    for (method, params) in [
-        (
-            "runtime.hello",
-            json!({"protocol":{"major":1,"minor":0},"client":{"name":"transaction-test","version":"1","kind":"studio"},"token":"test-token"}),
-        ),
-        ("operation.pause", json!({"operationId":"wire-control"})),
-        ("operation.resume", json!({"operationId":"wire-control"})),
-    ] {
-        socket
-            .send(Message::Text(
-                json!({"jsonrpc":"2.0","id":method,"method":method,"params":params})
-                    .to_string()
-                    .into(),
-            ))
-            .await
-            .unwrap();
-        let Message::Text(text) = tokio::time::timeout(Duration::from_secs(5), socket.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap()
-        else {
-            panic!("response")
-        };
-        let reply: Value = serde_json::from_str(&text).unwrap();
-        assert!(reply.get("error").is_none(), "{reply}");
-        if method == "operation.pause" {
-            assert_eq!(reply["result"]["configurationProgress"]["fieldsTotal"], 2);
-            device.gate.add_permits(1);
-            assert_eq!(stopped(&runtime, "wire-control").await.status, "paused");
-        }
-    }
-    assert_eq!(stopped(&runtime, "wire-control").await.status, "completed");
+    let op = json!({"operationId":"wire-control"});
+    let paused = client.call("operation.pause", op.clone()).await;
+    assert_eq!(paused["result"]["configurationProgress"]["fieldsTotal"], 2);
+    device.gate.add_permits(1);
+    assert_eq!(settle(&runtime, "wire-control").await.status, "paused");
+    let resumed = client.call("operation.resume", op).await;
+    assert!(resumed.get("error").is_none(), "{resumed}");
+    assert_eq!(settle(&runtime, "wire-control").await.status, "completed");
     assert_eq!(device.writes.lock().unwrap().len(), 3);
-    socket.close(None).await.unwrap();
+    client.socket.close(None).await.unwrap();
     server.abort();
     let _ = server.await;
     runtime.shutdown().await;
@@ -1131,7 +1009,7 @@ async fn scoped_configuration_verifies_all_groups_and_keeps_other_modes_unchange
         })
         .await
         .unwrap();
-    let complete = stopped(&runtime, "whole-mode").await;
+    let complete = settle(&runtime, "whole-mode").await;
     assert_eq!(complete.status, "completed");
     let progress = complete.configuration_progress.unwrap();
     assert_eq!(progress.fields_total, 10);
@@ -1179,7 +1057,7 @@ async fn brightness_editor_freezes_baseline_and_rechecks_reviewed_overwrite() {
     .await;
     request.validate_brightness_editor().unwrap();
     runtime.patch_configuration(request).await.unwrap();
-    let op = stopped(&runtime, "brightness-conflict").await;
+    let op = settle(&runtime, "brightness-conflict").await;
     assert_eq!(op.error_code.as_deref(), Some("CONFIGURATION_CONFLICT"));
     assert_eq!(op.effect, "none");
     assert_eq!(op.brightness_conflict.unwrap().current, 41);
@@ -1196,7 +1074,7 @@ async fn brightness_editor_freezes_baseline_and_rechecks_reviewed_overwrite() {
         )
         .await
         .unwrap();
-    let op = stopped(&runtime, "brightness-reviewed").await;
+    let op = settle(&runtime, "brightness-reviewed").await;
     assert_eq!(op.brightness_conflict.unwrap().current, 42);
     assert!(device.writes.lock().unwrap().is_empty());
     let before = device.config.lock().unwrap().clone();
@@ -1211,7 +1089,7 @@ async fn brightness_editor_freezes_baseline_and_rechecks_reviewed_overwrite() {
         )
         .await
         .unwrap();
-    let op = stopped(&runtime, "brightness-confirmed").await;
+    let op = settle(&runtime, "brightness-confirmed").await;
     assert_eq!(op.status, "completed");
     let progress = op.configuration_progress.unwrap();
     assert!(progress.save_acknowledged);
@@ -1261,7 +1139,7 @@ async fn brightness_unverified_requires_review_when_firmware_is_readable() {
         )
         .await;
         runtime.patch_configuration(request).await.unwrap();
-        let op = stopped(&runtime, "brightness-legacy").await;
+        let op = settle(&runtime, "brightness-legacy").await;
         if readable {
             assert_eq!(op.error_code.as_deref(), Some("CONFIGURATION_CONFLICT"));
             assert!(op.brightness_conflict.is_some());
@@ -1295,7 +1173,7 @@ async fn brightness_save_ack_cannot_substitute_for_post_save_verification() {
         )
         .await
         .unwrap();
-    let op = stopped(&runtime, "reverted-brightness").await;
+    let op = settle(&runtime, "reverted-brightness").await;
     assert_eq!(
         op.error_code.as_deref(),
         Some("CONFIGURATION_VERIFY_FAILED")
@@ -1338,10 +1216,8 @@ fn brightness_editor_rejects_missing_invalid_and_mixed_baselines() {
 }
 
 #[tokio::test]
-async fn brightness_edit_ipc_enforces_baseline_and_returns_conflict_without_writing() {
-    use futures_util::{SinkExt, StreamExt};
-    use serde_json::{Value, json};
-    use tokio_tungstenite::{connect_async, tungstenite::Message};
+async fn smoke_brightness_edit_ipc_enforces_baseline_and_returns_conflict_without_writing() {
+    use serde_json::json;
     let directory = tempfile::tempdir().unwrap();
     let device = Device::new();
     device.block_at.store(0, Ordering::SeqCst);
@@ -1354,60 +1230,28 @@ async fn brightness_edit_ipc_enforces_baseline_and_returns_conflict_without_writ
     )
     .await;
     device.config.lock().unwrap().device.brightness_percent = 42;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(ahakey_runtime_rust::ipc::serve(
-        listener,
-        runtime.clone(),
-        "token".into(),
-    ));
-    let (mut socket, _) = connect_async(endpoint).await.unwrap();
+    let (endpoint, server) = serve(&runtime).await;
+    let mut client = Client::open(&endpoint).await;
+    let hello = client.hello().await;
+    assert!(hello.get("error").is_none(), "{hello}");
     let mut missing = json!(request);
     missing
         .as_object_mut()
         .unwrap()
         .remove("brightnessBaseline");
-    for (id, method, params) in [
-        (
-            "hello",
-            "runtime.hello",
-            json!({"protocol":{"major":1,"minor":0},"client":{"name":"brightness-test","version":"1","kind":"studio"},"token":"token"}),
-        ),
-        ("invalid", "brightness.edit", missing),
-        ("edit", "brightness.edit", json!(request)),
-        (
-            "receipt",
-            "operation.get",
-            json!({"operationId":"wire-brightness"}),
-        ),
-    ] {
-        if id == "receipt" {
-            stopped(&runtime, "wire-brightness").await;
-        }
-        socket
-            .send(Message::Text(
-                json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
-                    .to_string()
-                    .into(),
-            ))
-            .await
-            .unwrap();
-        let Message::Text(text) = socket.next().await.unwrap().unwrap() else {
-            panic!("response")
-        };
-        let reply: Value = serde_json::from_str(&text).unwrap();
-        if id == "invalid" {
-            assert!(reply.get("error").is_some());
-        } else {
-            assert!(reply.get("error").is_none(), "{reply}");
-        }
-        if id == "receipt" {
-            assert_eq!(reply["result"]["brightnessConflict"]["current"], 42);
-            assert_eq!(reply["result"]["effect"], "none");
-        }
-    }
+    let invalid = client.call("brightness.edit", missing).await;
+    assert!(invalid.get("error").is_some(), "{invalid}");
+    let accepted = client.call("brightness.edit", json!(request)).await;
+    assert!(accepted.get("error").is_none(), "{accepted}");
+    settle(&runtime, "wire-brightness").await;
+    let reply = client
+        .call("operation.get", json!({"operationId":"wire-brightness"}))
+        .await;
+    assert!(reply.get("error").is_none(), "{reply}");
+    assert_eq!(reply["result"]["brightnessConflict"]["current"], 42);
+    assert_eq!(reply["result"]["effect"], "none");
     assert!(device.writes.lock().unwrap().is_empty());
-    socket.close(None).await.unwrap();
+    client.socket.close(None).await.unwrap();
     server.abort();
     runtime.shutdown().await;
 }
@@ -1428,7 +1272,7 @@ async fn single_key_save_preflight_and_both_verifications_use_only_that_key() {
     device.fail_full_reads.store(true, Ordering::SeqCst);
     let request = editor_request(&runtime, "selected-key", editor_key(&device)).await;
     runtime.apply_keymap(request).await.unwrap();
-    let operation = stopped(&runtime, "selected-key").await;
+    let operation = settle(&runtime, "selected-key").await;
     assert_eq!(operation.status, "completed", "{:?}", operation.error_code);
     assert_eq!(
         *device.selected_reads.lock().unwrap(),
@@ -1459,10 +1303,7 @@ async fn mixed_patch_reads_only_brightness_and_its_description_target() {
     let runtime = open(directory.path().join("state.json"), &device).await;
     device.fail_full_reads.store(true, Ordering::SeqCst);
     patch(&runtime, "selected-patch").await;
-    assert_eq!(
-        stopped(&runtime, "selected-patch").await.status,
-        "completed"
-    );
+    assert_eq!(settle(&runtime, "selected-patch").await.status, "completed");
     assert_eq!(
         *device.selected_reads.lock().unwrap(),
         vec![
@@ -1476,25 +1317,10 @@ async fn mixed_patch_reads_only_brightness_and_its_description_target() {
     runtime.shutdown().await;
 }
 
-async fn completed_read(
-    runtime: &Runtime,
-    request_id: &str,
-) -> ahakey_runtime_rust::wire::ConfigurationDocument {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let document = runtime.configuration("transaction-x1").await.unwrap();
-            if document
-                .read
-                .as_ref()
-                .is_some_and(|read| read.request_id == request_id && read.status != "reading")
-            {
-                return document;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap()
+async fn refresh(runtime: &Runtime) {
+    let read = runtime.read_configuration("transaction-x1").await.unwrap();
+    let document = wait_read(runtime, "transaction-x1", &read.request_id).await;
+    assert_eq!(document.read.unwrap().status, "completed");
 }
 
 #[tokio::test]
@@ -1519,7 +1345,7 @@ async fn component_refresh_preserves_other_observations_and_clears_only_a_failed
     assert_eq!(read.max_attempts, 1);
     assert_eq!(read.target, Some(target.clone()));
     uuid::Uuid::parse_str(&read.request_id).unwrap();
-    let observed = completed_read(&runtime, &read.request_id).await;
+    let observed = wait_read(&runtime, "transaction-x1", &read.request_id).await;
     assert_eq!(observed.read.as_ref().unwrap().status, "completed");
     let observed = observed.readback.unwrap();
     assert_eq!(observed.device, before.device);
@@ -1535,7 +1361,7 @@ async fn component_refresh_preserves_other_observations_and_clears_only_a_failed
         .await
         .unwrap();
     assert_ne!(failed.request_id, read.request_id);
-    let document = completed_read(&runtime, &failed.request_id).await;
+    let document = wait_read(&runtime, "transaction-x1", &failed.request_id).await;
     assert_eq!(
         document.read.as_ref().unwrap().error_code.as_deref(),
         Some("UNSUPPORTED_CONFIGURATION")
@@ -1555,8 +1381,6 @@ async fn component_refresh_preserves_other_observations_and_clears_only_a_failed
     runtime.shutdown().await;
 }
 
-#[path = "runtime/support/client.rs"]
-mod component_rpc;
 #[tokio::test]
 async fn authenticated_component_read_validates_target_and_returns_correlated_observations() {
     use serde_json::json;
@@ -1564,14 +1388,8 @@ async fn authenticated_component_read_validates_target_and_returns_correlated_ob
     let device = Device::new();
     let runtime = open(directory.path().join("state.json"), &device).await;
     device.fail_full_reads.store(true, Ordering::SeqCst);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(ahakey_runtime_rust::ipc::serve(
-        listener,
-        runtime.clone(),
-        "test-token".into(),
-    ));
-    let mut client = component_rpc::Client::open(&endpoint).await;
+    let (endpoint, server) = serve(&runtime).await;
+    let mut client = Client::open(&endpoint).await;
     let params = json!({"deviceId":"transaction-x1","target":{"type":"key","mode":2,"index":3}});
     assert_eq!(
         client
@@ -1608,7 +1426,7 @@ async fn authenticated_component_read_validates_target_and_returns_correlated_ob
         .call("configuration.readComponent", params.clone())
         .await;
     let request_id = response["result"]["requestId"].as_str().unwrap();
-    completed_read(&runtime, request_id).await;
+    wait_read(&runtime, "transaction-x1", request_id).await;
     let document = client
         .call("configuration.get", json!({"deviceId":"transaction-x1"}))
         .await;
@@ -1645,18 +1463,8 @@ async fn explicit_initialization_of_partially_readable_firmware_verifies_known_f
             .register(device.device(), Some(desired.clone()), false)
             .await
             .unwrap();
-        let id = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let snapshot = runtime.subscribe().await.0;
-                if let Some(id) = snapshot["operations"][0]["operationId"].as_str() {
-                    return id.to_owned();
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
-        let operation = stopped(&runtime, &id).await;
+        let id = first_operation_id(&runtime).await;
+        let operation = settle(&runtime, &id).await;
         if revert {
             assert_eq!(operation.status, "paused");
             assert_eq!(

@@ -1,3 +1,4 @@
+use super::support::serve;
 use ahakey_runtime_rust::{
     ahakey::{device::AhaKey, hardware::Hardware, state::HardwareState},
     configuration::Configuration,
@@ -143,16 +144,7 @@ async fn setup_with_binding(
         )
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            if runtime.subscribe().await.0["devices"][0]["connectionState"] == "ready" {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    super::support::ready(&runtime).await;
     runtime
         .configure_hooks(Preferences {
             enabled: true,
@@ -227,7 +219,7 @@ async fn unknown_binding_must_not_auto_approve_even_when_physical_position_is_up
 }
 
 #[tokio::test]
-async fn automatic_approval_requires_a_new_successful_physical_read() {
+async fn smoke_automatic_approval_requires_a_new_successful_physical_read() {
     let (_dir, runtime, automatic, fail, reads) = setup().await;
     let pending = runtime
         .hook_event(event("claude", "PermissionRequest"))
@@ -255,7 +247,7 @@ async fn automatic_approval_requires_a_new_successful_physical_read() {
     runtime.shutdown().await;
 }
 #[tokio::test]
-async fn hardware_confirmation_needs_an_unambiguous_pending_request() {
+async fn smoke_hardware_confirmation_needs_an_unambiguous_pending_request() {
     let (_dir, runtime, _, _, _) = setup().await;
     runtime
         .input_message(InputMessage::State(InputState {
@@ -332,13 +324,7 @@ async fn hardware_confirmation_needs_an_unambiguous_pending_request() {
 async fn real_hook_binary_returns_the_decision_from_authenticated_runtime() {
     use tokio::io::AsyncWriteExt;
     let (dir, runtime, _, _, _) = setup().await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(ahakey_runtime_rust::ipc::serve(
-        listener,
-        runtime.clone(),
-        "test-token".into(),
-    ));
+    let (endpoint, server) = serve(&runtime).await;
     let discovery = dir.path().join("discovery.json");
     ahakey_runtime_rust::storage::atomic_write(
         &discovery,
@@ -469,16 +455,7 @@ async fn restart_restores_manual_linkage_but_never_automatic_approval_or_pending
         )
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            if runtime.hooks().await["preferences"]["enabled"] == true {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    super::support::until(&runtime, |s| s["hooks"]["preferences"]["enabled"] == true).await;
     assert_eq!(
         runtime.hooks().await["preferences"]["allowAutomatic"],
         false
@@ -554,13 +531,7 @@ async fn cached_binding_is_not_fresh_approval_proof() {
         )
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while runtime.subscribe().await.0["devices"][0]["connectionState"] != "ready" {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    super::support::ready(&runtime).await;
     assert_eq!(
         runtime.subscribe().await.0["devices"][0]["lever"],
         "automatic"

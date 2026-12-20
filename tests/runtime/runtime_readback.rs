@@ -1,3 +1,4 @@
+use super::support::wait_read;
 use ahakey_runtime_rust::{
     ahakey::{device::AhaKey, hardware::Hardware, state::HardwareState},
     configuration::{
@@ -110,16 +111,7 @@ impl ReadableDevice {
     }
 }
 async fn state(runtime: &Runtime, wanted: &str) {
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            if runtime.subscribe().await.0["devices"][0]["connectionState"] == wanted {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    super::support::until(runtime, |s| s["devices"][0]["connectionState"] == wanted).await;
 }
 
 #[tokio::test]
@@ -193,8 +185,10 @@ async fn readback_is_atomic_and_refreshes_after_reconnect_and_restart() {
     );
     assert_ne!(current.base_token, initial.base_token);
 
-    let mut full_save: ahakey_runtime_rust::configuration::Apply =
-        serde_json::from_str(include_str!("../contracts/runtime-v1/fixtures/apply.json")).unwrap();
+    let mut full_save: ahakey_runtime_rust::configuration::Apply = serde_json::from_str(
+        include_str!("../../contracts/runtime-v1/fixtures/apply.json"),
+    )
+    .unwrap();
     full_save.operation_id = "unknown-descriptions".into();
     full_save.device_id = "readable-x1".into();
     full_save.base_token = current.base_token.clone();
@@ -222,18 +216,12 @@ async fn readback_is_atomic_and_refreshes_after_reconnect_and_restart() {
         })
         .await
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let operation = runtime.operation("after-readback").await.unwrap();
-            if operation.terminal() {
-                assert_eq!(operation.status, "completed");
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    assert_eq!(
+        super::support::terminal(&runtime, "after-readback")
+            .await
+            .status,
+        "completed"
+    );
     let after_write = runtime.configuration("readable-x1").await.unwrap();
     assert!(after_write.readback.is_none());
     assert!(after_write.configuration.is_none());
@@ -256,24 +244,6 @@ async fn readback_is_atomic_and_refreshes_after_reconnect_and_restart() {
     );
     assert_ne!(restored.base_token, after_write.base_token);
     restarted.shutdown().await;
-}
-
-async fn read_finished(runtime: &Runtime) -> ahakey_runtime_rust::wire::ConfigurationDocument {
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let document = runtime.configuration("readable-x1").await.unwrap();
-            if document
-                .read
-                .as_ref()
-                .is_some_and(|read| read.status != "reading")
-            {
-                break document;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap()
 }
 
 #[tokio::test]
@@ -332,7 +302,7 @@ async fn explicit_read_reserves_device_keeps_drafts_out_of_runtime_and_replaces_
         "BUSY"
     );
     device.gate.add_permits(1);
-    let complete = read_finished(&runtime).await;
+    let complete = wait_read(&runtime, "readable-x1", &accepted.request_id).await;
     assert_eq!(complete.read.as_ref().unwrap().status, "completed");
     assert_eq!(complete.read.as_ref().unwrap().attempt, 1);
     assert_eq!(
@@ -348,7 +318,7 @@ async fn explicit_read_reserves_device_keeps_drafts_out_of_runtime_and_replaces_
     runtime.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn explicit_read_retries_at_most_three_and_keeps_failures_unknown() {
     let directory = tempfile::tempdir().unwrap();
     let device = ReadableDevice::new();
@@ -366,16 +336,16 @@ async fn explicit_read_retries_at_most_three_and_keeps_failures_unknown() {
         .lock()
         .unwrap()
         .extend(["CONFIGURATION_CHANGED"; 3]);
-    runtime.read_configuration("readable-x1").await.unwrap();
-    let failed = read_finished(&runtime).await;
+    let request = runtime.read_configuration("readable-x1").await.unwrap();
+    let failed = wait_read(&runtime, "readable-x1", &request.request_id).await;
     assert_eq!(failed.read.as_ref().unwrap().status, "failed");
     assert_eq!(failed.read.unwrap().attempt, 3);
     assert!(failed.readback.is_none());
     assert_eq!(device.reads.load(Ordering::SeqCst), 4);
     // Explicit retry after failure; a transport error causes reconnection before another read.
     device.failures.lock().unwrap().push_back("DEVICE_TIMEOUT");
-    runtime.read_configuration("readable-x1").await.unwrap();
-    let succeeded = read_finished(&runtime).await;
+    let request = runtime.read_configuration("readable-x1").await.unwrap();
+    let succeeded = wait_read(&runtime, "readable-x1", &request.request_id).await;
     assert_eq!(succeeded.read.as_ref().unwrap().status, "completed");
     assert_eq!(succeeded.read.unwrap().attempt, 2);
     device
@@ -383,8 +353,8 @@ async fn explicit_read_retries_at_most_three_and_keeps_failures_unknown() {
         .lock()
         .unwrap()
         .push_back("UNSUPPORTED_CONFIGURATION");
-    runtime.read_configuration("readable-x1").await.unwrap();
-    let unsupported = read_finished(&runtime).await;
+    let request = runtime.read_configuration("readable-x1").await.unwrap();
+    let unsupported = wait_read(&runtime, "readable-x1", &request.request_id).await;
     assert_eq!(unsupported.read.as_ref().unwrap().status, "failed");
     assert_eq!(unsupported.read.unwrap().attempt, 1);
     assert_eq!(device.writes.load(Ordering::SeqCst), 0);

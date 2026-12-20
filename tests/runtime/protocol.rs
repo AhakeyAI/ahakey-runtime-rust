@@ -9,11 +9,13 @@ use serde_json::json;
 #[test]
 fn studio_fixtures_preserve_unmodified_modes() {
     let mut document: ConfigurationDocument = serde_json::from_str(include_str!(
-        "../contracts/runtime-v1/fixtures/configuration.json"
+        "../../contracts/runtime-v1/fixtures/configuration.json"
     ))
     .unwrap();
-    let apply: Apply =
-        serde_json::from_str(include_str!("../contracts/runtime-v1/fixtures/apply.json")).unwrap();
+    let apply: Apply = serde_json::from_str(include_str!(
+        "../../contracts/runtime-v1/fixtures/apply.json"
+    ))
+    .unwrap();
     apply.validate().unwrap();
     let config = document.configuration.as_mut().unwrap();
     config.validate().unwrap();
@@ -103,8 +105,10 @@ fn invalid_write_groups_never_truncate_or_sanitize() {
     ] {
         assert!(serde_json::from_value::<Action>(action).is_err());
     }
-    let mut request: serde_json::Value =
-        serde_json::from_str(include_str!("../contracts/runtime-v1/fixtures/apply.json")).unwrap();
+    let mut request: serde_json::Value = serde_json::from_str(include_str!(
+        "../../contracts/runtime-v1/fixtures/apply.json"
+    ))
+    .unwrap();
     request["changes"]["localAssetPath"] = json!("/tmp/file");
     assert!(serde_json::from_value::<Apply>(request).is_err());
 }

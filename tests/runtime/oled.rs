@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn authenticated_screen_proposal_and_immutable_derivation_cross_ipc() {
+async fn smoke_authenticated_screen_proposal_and_immutable_derivation_cross_ipc() {
     let (_directory, runtime) = setup(Box::<MockX1>::default(), true, None).await;
     let source = oled_png();
     let asset = runtime
@@ -9,9 +9,7 @@ async fn authenticated_screen_proposal_and_immutable_derivation_cross_ipc() {
         .finish(source.clone(), ahakey_runtime_rust::oled::sha256(&source))
         .await
         .unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(ipc::serve(listener, runtime.clone(), "test-token".into()));
+    let (endpoint, server) = serve(&runtime).await;
     let mut client = Client::open(&endpoint).await;
     client.hello().await;
     let derived = client
@@ -96,9 +94,7 @@ impl Hardware for OledFault {
 #[tokio::test]
 async fn websocket_binary_resource_to_oled_and_idempotent_operation() {
     let (_directory, runtime) = setup(Box::<MockX1>::default(), true, None).await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(ipc::serve(listener, runtime.clone(), "test-token".into()));
+    let (endpoint, server) = serve(&runtime).await;
     let mut client = Client::open(&endpoint).await;
     client.hello().await;
     client.subscribe().await;
@@ -212,16 +208,7 @@ async fn oled_pause_keeps_resource_across_restart_and_resumes_explicitly() {
     .await
     .unwrap();
     runtime.pause_operation("paused-oled").await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if runtime.operation("paused-oled").await.unwrap().status == "paused" {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
-    })
-    .await
-    .unwrap();
+    assert_eq!(settle(&runtime, "paused-oled").await.status, "paused");
     runtime.shutdown().await;
     drop(runtime);
     let runtime = Runtime::open(directory.path().join("state.json"))
@@ -251,7 +238,7 @@ async fn oled_pause_keeps_resource_across_restart_and_resumes_explicitly() {
     runtime.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn oled_lost_commit_ack_is_read_back_and_retries_stop_at_three() {
     for committed in [true, false] {
         let calls = Arc::new(AtomicUsize::new(0));
@@ -282,17 +269,7 @@ async fn oled_lost_commit_ack_is_read_back_and_retries_stop_at_three() {
             })
             .await
             .unwrap();
-        let operation = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let operation = runtime.operation("uncertain-oled").await.unwrap();
-                if operation.terminal() || operation.status == "paused" {
-                    break operation;
-                }
-                tokio::time::sleep(Duration::from_millis(2)).await;
-            }
-        })
-        .await
-        .unwrap();
+        let operation = settle(&runtime, "uncertain-oled").await;
         if committed {
             assert_eq!(operation.status, "completed");
             assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -311,7 +288,7 @@ async fn oled_lost_commit_ack_is_read_back_and_retries_stop_at_three() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unsupported_oled_does_not_write_or_block_legacy_keymap() {
     let writes = Arc::new(std::sync::Mutex::new(vec![]));
     let (_directory, runtime) = setup(

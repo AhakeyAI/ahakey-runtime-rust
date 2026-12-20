@@ -12,9 +12,7 @@ fn patch(token: &str, id: &str) -> ConfigurationPatch {
 async fn patch_ipc_preserves_unrelated_fields_and_survives_restart() {
     let (directory, runtime) = setup(Box::<MockX1>::default(), true, None).await;
     let before = runtime.configuration("test-x1").await.unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(ipc::serve(listener, runtime.clone(), "test-token".into()));
+    let (endpoint, server) = serve(&runtime).await;
     let mut client = Client::open(&endpoint).await;
     let hello = client.hello().await;
     assert!(

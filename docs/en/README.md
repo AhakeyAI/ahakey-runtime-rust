@@ -101,6 +101,10 @@ Disconnect, restart or observed external brightness changes invalidate the basel
 
 ## Development
 
+Run `cargo quick` from the repository root for 16 integration tests covering voice keys, approvals, configuration writes, OLED and reconnects with simulated devices. These are the same `smoke_` tests that run in the full suite. To test one module, use `cargo test --locked --test runtime hooks::` and replace `hooks` with the module name.
+
+Run the full suite and static checks before committing. The macOS Bluetooth scan is opt-in via `cargo test --locked --test ble_discovery -- --ignored`.
+
 ```sh
 cargo fmt --check
 cargo test --locked

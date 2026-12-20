@@ -1,3 +1,4 @@
+use super::support::{Client, serve, until};
 use ahakey_runtime_rust::{
     input::{InputDevice, InputMessage, InputState, KeyEvent},
     runtime::Runtime,
@@ -52,7 +53,7 @@ async fn advance(ms: u64) {
     tokio::task::yield_now().await;
 }
 #[tokio::test(start_paused = true)]
-async fn combined_short_and_long_gestures_work_without_studio_and_output_once() {
+async fn smoke_combined_short_and_long_gestures_work_without_studio_and_output_once() {
     let (_dir, runtime, mut rx) = ready().await;
     runtime.input_message(key(109, true)).await;
     assert!(runtime.voice().await.press_pending);
@@ -268,21 +269,14 @@ async fn keyboard(runtime: &Arc<Runtime>, id: &str) -> Arc<AtomicU8> {
         )
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if runtime.subscribe().await.0["devices"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|d| d["deviceId"] == id && d["connectionState"] == "ready")
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+    until(runtime, |snapshot| {
+        snapshot["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["deviceId"] == id && d["connectionState"] == "ready")
     })
-    .await
-    .unwrap();
+    .await;
     mode
 }
 async fn route_mode(runtime: &Arc<Runtime>, expected: u8) {
@@ -302,7 +296,7 @@ async fn route_mode(runtime: &Arc<Runtime>, expected: u8) {
     .await
     .unwrap();
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn bound_keyboard_mode_and_connection_own_gestures_and_recovery() {
     let (dir, runtime, mut rx) = ready().await;
     let first = keyboard(&runtime, "ble-a").await;
@@ -321,7 +315,7 @@ async fn bound_keyboard_mode_and_connection_own_gestures_and_recovery() {
     route_mode(&runtime, 1).await;
     assert!(!runtime.voice().await.press_pending);
     runtime.input_message(key(109, false)).await;
-    tokio::time::sleep(Duration::from_millis(510)).await;
+    advance(510).await;
     assert!(
         rx.try_recv().is_err(),
         "old mode threshold and release must not begin recording"
@@ -375,7 +369,7 @@ async fn bound_keyboard_mode_and_connection_own_gestures_and_recovery() {
     runtime.connect("ble-a", false).await.unwrap();
     assert!(!runtime.voice().await.route_ready);
     runtime.input_message(key(109, false)).await;
-    tokio::time::sleep(Duration::from_millis(510)).await;
+    advance(510).await;
     assert!(rx.try_recv().is_err());
     runtime.shutdown().await;
     drop(runtime);
@@ -404,8 +398,6 @@ async fn bound_keyboard_mode_and_connection_own_gestures_and_recovery() {
     restarted.shutdown().await;
 }
 
-#[path = "runtime/support/client.rs"]
-mod rpc;
 #[tokio::test]
 async fn authenticated_voice_contract_preserves_gesture_capabilities_and_validates_settings() {
     let (_dir, runtime, _rx) = ready().await;
@@ -416,14 +408,8 @@ async fn authenticated_voice_contract_preserves_gesture_capabilities_and_validat
         })
         .await
         .unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(ahakey_runtime_rust::ipc::serve(
-        listener,
-        runtime.clone(),
-        "test-token".into(),
-    ));
-    let mut client = rpc::Client::open(&endpoint).await;
+    let (endpoint, server) = serve(&runtime).await;
+    let mut client = Client::open(&endpoint).await;
     assert_eq!(
         client.call("voice.get", json!({})).await["error"]["data"]["code"],
         "PERMISSION_DENIED"
