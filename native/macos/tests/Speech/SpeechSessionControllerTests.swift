@@ -27,7 +27,11 @@ private final class Capture: NativeSpeechCapturing {
     var currentTarget: Target? = Target()
     var pasted: [String] = []
     var copied: [String] = []
-    lazy var controller = SpeechSessionController(emit: { self.events.append(($0, $1, $2)) },
+    var onFinal: ((String) -> Void)?
+    lazy var controller = SpeechSessionController(emit: { event, id, payload in
+        self.events.append((event, id, payload))
+        if event == "final" { self.onFinal?(id) }
+    },
         show: { state, _, _ in self.states.append(state) }, hide: {}, target: { self.currentTarget },
         paste: { text, _ in self.pasted.append(text); return "pasteSent" },
         copy: { self.copied.append($0); return true })
@@ -160,9 +164,15 @@ private final class Capture: NativeSpeechCapturing {
         let f = Fixture(), capture = Capture(); capture.requiresConfirmedEnd = true; capture.finalizationTimeout = 0.01
         await f.start("a", capture)
         await f.update(capture, .init(text: "usable words", isFinal: false))
+        let final = expectation(description: "Session a retains its unconfirmed transcript")
+        f.onFinal = { id in
+            if id == "a" { final.fulfill() }
+        }
         f.controller.stop(id: "a")
-        try await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertEqual(f.events.last { $0.0 == "final" }?.2["requiresReview"] as? Bool, true)
+        await fulfillment(of: [final], timeout: 2)
+        let payload = try XCTUnwrap(f.events.last { $0.0 == "final" && $0.1 == "a" }?.2)
+        XCTAssertEqual(payload["text"] as? String, "usable words")
+        XCTAssertEqual(payload["requiresReview"] as? Bool, true)
     }
     func testDuplicateFinalAndCallbacksAfterCancelAreIgnored() async {
         let f = Fixture(), capture = Capture(); await f.start("a", capture)
