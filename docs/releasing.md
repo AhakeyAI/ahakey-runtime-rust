@@ -4,8 +4,8 @@
 
 | 操作 | 结果 |
 | --- | --- |
-| 推送到 `main` | 四平台开发安装包，保留在 Actions Artifacts 中 14 天 |
-| Run workflow，`release_tag` 留空 | 构建所选分支的开发包，不发布 Release |
+| 推送到 `main` 或 `dev`，或向这两个分支提 PR | 运行 Rust Build 三平台检查，同一分支或 PR 的新提交会取消旧检查 |
+| Run workflow，`release_tag` 留空 | 构建所选版本的四平台开发安装包，保留在 Actions 产物中 14 天，不发布 Release |
 | 推送 `v版本号` 标签 | 全部平台通过后创建 GitHub Release，只上传安装包，自动生成发布说明 |
 | Run workflow，填入已有版本的 `release_tag` | 从原标签重建 Runtime，以当前工作流重新打包、更新已有 Release；不移动标签 |
 

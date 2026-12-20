@@ -4,8 +4,8 @@ Workflow: [Runtime CD](../../.github/workflows/release.yml). Rust Build CI check
 
 | Trigger | Result |
 | --- | --- |
-| Push to `main` | Four-platform development installers, retained in Actions for 14 days |
-| Run workflow, empty `release_tag` | Development installers for the selected ref; no Release |
+| Push to `main` or `dev`, or open a PR targeting either | Rust Build checks all three platforms. A newer commit cancels older checks on the same branch or PR. |
+| Run workflow, empty `release_tag` | Build four development installers for the selected ref and keep them in Actions for 14 days without publishing a Release |
 | Push a `v*` tag | Publish only installers and automatically generated release notes after every platform passes |
 | Run workflow with an existing `release_tag` | Rebuild the original tagged source with current packaging tools and update that Release without moving its tag |
 

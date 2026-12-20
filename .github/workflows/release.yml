@@ -2,7 +2,6 @@ name: Runtime CD
 
 on:
   push:
-    branches: [main]
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -15,8 +14,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: runtime-cd-${{ github.ref }}-${{ inputs.release_tag || 'development' }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group: runtime-cd-${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && !inputs.release_tag }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -175,7 +174,7 @@ jobs:
           retention-days: 14
 
   publish:
-    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || needs.prepare.outputs.update_existing == 'true'
     needs: [prepare, package]
     runs-on: ubuntu-24.04
     permissions:
