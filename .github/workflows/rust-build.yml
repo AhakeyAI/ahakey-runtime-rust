@@ -10,68 +10,45 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build-macos:
-    runs-on: macos-latest
+  build:
+    name: build-${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            os: macos-latest
+          - platform: windows
+            os: windows-latest
+            binary: ahakey-runtime-rust.exe
+          - platform: linux
+            os: ubuntu-latest
+            binary: ahakey-runtime-rust
     steps:
       - uses: actions/checkout@v4
-      - name: Format
-        run: cargo fmt --check
-      - name: Build
-        run: cargo build --locked
-      - name: Run tests
-        run: cargo test --locked
-      - name: Native speech regression
-        run: python3 scripts/test-speech-native.py
-      - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
-
-  build-windows:
-
-    runs-on: windows-latest
-
-    steps:
-    - uses: actions/checkout@v4
-    
-    - name: Build
-      run: cargo build --locked --verbose
-      
-    - name: Run tests
-      run: cargo test --locked --verbose
-
-    - name: Upload artifacts
-      uses: actions/upload-artifact@v7
-      with:
-        name: ahakey-${{ runner.os }}-${{ runner.arch }}
-        path: |
-          target/debug/ahakey-runtime-rust.exe
-        if-no-files-found: error
-        retention-days: 14
-
-  build-linux:
-  
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v4
-      
-      - name: Resolve Dependencies
+      - name: Resolve dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libdbus-1-dev
-          
-      - name: Build
-        run: cargo build --locked --verbose
-        
+      - name: Format
+        if: runner.os == 'macOS'
+        run: cargo fmt --check
+      # Cargo builds the Runtime and Hook binaries for the integration tests.
       - name: Run tests
-        run: cargo test --locked --verbose
-  
+        run: cargo test --locked
+      - name: Native speech regression
+        if: runner.os == 'macOS'
+        run: python3 scripts/test-speech-native.py
+      - name: Clippy
+        if: runner.os == 'macOS'
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: Upload artifacts
+        if: runner.os != 'macOS'
         uses: actions/upload-artifact@v7
         with:
           name: ahakey-${{ runner.os }}-${{ runner.arch }}
-          path: |
-            target/debug/ahakey-runtime-rust
+          path: target/debug/${{ matrix.binary }}
           if-no-files-found: error
           retention-days: 14
-
-        
