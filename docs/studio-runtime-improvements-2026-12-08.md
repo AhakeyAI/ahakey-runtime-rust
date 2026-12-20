@@ -1,5 +1,7 @@
 # Runtime + Tauri Studio 改进清单
 
+> 本页保留 12 月 8 日的核对记录。后续排期请看 [12 月 16 日改进清单](studio-runtime-improvements-2026-12-16.md)。新版已对齐 Runtime 提交，补充了 Voice 接管、实体审批入口和操作记录容量的核对结果。
+
 核对日期：2026-12-08。目标：完整复刻 macOS Studio 的功能和界面，设备、语音、Hook 与后台能力由 Runtime/supervisor 承接。
 
 对照 [迁移交接文档](https://github.com/AhakeyAI/desktop/blob/6768cf5503316178a2f9d0f5b9d765bda4df55be/docs/ahastudio/connect-talk-rust-tauri-migration-2026-12-03.md)，原生基线为 `connect&talk@e25e23fbc58d5b0c67b2ff31269cb85b00befdb3`（macOS 0.2.4 build 624）。当前检查的是 Runtime `33dd974`、Studio `767cb22` **加本地未提交修改**，不代表 GitHub 已发布产物。
