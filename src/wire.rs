@@ -55,6 +55,8 @@ pub struct Device {
     pub device_id: String,
     pub name: String,
     pub connection_state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_connection_required: Option<bool>,
     pub battery_percent: Option<u8>,
     pub work_mode: Option<u8>,
     pub lever: Option<String>,
@@ -69,6 +71,7 @@ impl Device {
             device_id,
             name,
             connection_state: "disconnected".into(),
+            manual_connection_required: None,
             battery_percent: None,
             work_mode: None,
             lever: None,
@@ -78,6 +81,7 @@ impl Device {
     }
     pub fn clear(&mut self, state: &str) {
         self.connection_state = state.into();
+        self.manual_connection_required = None;
         self.battery_percent = None;
         self.work_mode = None;
         self.lever = None;

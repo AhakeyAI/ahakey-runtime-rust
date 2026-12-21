@@ -93,7 +93,7 @@ impl Runtime {
                 Duration::from_secs(if target.is_some() { 14 } else { 65 }),
                 async {
                     if reconnect {
-                        hardware.connect().await?;
+                        self.auto_connect(id, hardware).await?;
                     }
                     let readback = if target.is_some() {
                         hardware.read_selected_configuration(&selection).await?
@@ -138,7 +138,10 @@ impl Runtime {
                     failure = error;
                     if matches!(
                         failure.0,
-                        "UNSUPPORTED_CONFIGURATION" | "UNSUPPORTED_CAPABILITY"
+                        "UNSUPPORTED_CONFIGURATION"
+                            | "UNSUPPORTED_CAPABILITY"
+                            | "BLE_PAIRING_LOST"
+                            | "BLE_MANUAL_REQUIRED"
                     ) {
                         break;
                     }

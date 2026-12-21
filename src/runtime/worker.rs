@@ -47,6 +47,9 @@ impl Runtime {
                     match event {
                         Ok(status) => self.publish_hardware(&id, &status, hardware.information()).await,
                         Err(error) => {
+                            if error.0 == "BLE_PAIRING_LOST" {
+                                self.pairing.pause(&id);
+                            }
                             eprintln!("Device {id}: {error}");
                             let _ = hardware.disconnect().await;
                             connected = false;
@@ -91,6 +94,9 @@ impl Runtime {
                     match hardware.refresh().await {
                         Ok(status) => self.publish_hardware(&id, &status, hardware.information()).await,
                         Err(error) => {
+                            if error.0 == "BLE_PAIRING_LOST" {
+                                self.pairing.pause(&id);
+                            }
                             eprintln!("Device {id}: {error}");
                             let _ = hardware.disconnect().await;
                             connected = false;
@@ -327,6 +333,17 @@ impl Runtime {
                         }
                         continue;
                     }
+                    let manual = job.is_some();
+                    if !manual && !self.pairing.allows_auto(&id) {
+                        let mut state = self.state.lock().await;
+                        let entry = state.devices.get_mut(&id).unwrap();
+                        if !entry.busy && entry.device.manual_connection_required != Some(true) {
+                            entry.device.manual_connection_required = Some(true);
+                            let device = entry.device.clone();
+                            state.emit("device.changed", json!(device));
+                        }
+                        continue;
+                    }
                     self.set_connecting(&id).await;
                     let result = async {
                         let mut status = hardware.connect().await?;
@@ -370,6 +387,9 @@ impl Runtime {
                     match result {
                         Ok((status, configuration)) => {
                             connected = true;
+                            if manual {
+                                self.pairing.verified(&id);
+                            }
                             recover_oled = false;
                             if let Some(configuration) = configuration {
                                 let mut state = self.state.lock().await;
@@ -392,6 +412,9 @@ impl Runtime {
                             }
                         }
                         Err(error) => {
+                            if error.0 == "BLE_PAIRING_LOST" {
+                                self.pairing.pause(&id);
+                            }
                             eprintln!("Device {id}: {error}");
                             let _ = hardware.disconnect().await;
                             connected = false;

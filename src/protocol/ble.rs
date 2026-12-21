@@ -16,7 +16,7 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 
 #[async_trait::async_trait]
 trait Scanner: Send {
-    async fn scan(&mut self) -> Result<Vec<AhaKey>>;
+    async fn scan(&mut self, runtime: &Runtime) -> Result<Vec<AhaKey>>;
     async fn stop_scan(&mut self);
 }
 #[derive(Default)]
@@ -55,9 +55,10 @@ async fn run<S: Scanner>(
         runtime
             .publish_scan("scanning", None, selected.as_deref())
             .await;
+        crate::debug::event("ble.discovery", || serde_json::json!({}));
         let mut scan_again = false;
         let result = {
-            let attempt = tokio::time::timeout(deadline, scanner.scan());
+            let attempt = tokio::time::timeout(deadline, scanner.scan(&runtime));
             tokio::pin!(attempt);
             loop {
                 tokio::select! {
@@ -76,12 +77,16 @@ async fn run<S: Scanner>(
         }
         match result {
             Ok(mut devices) => {
+                if let Some(wanted) = &selected {
+                    devices.retain(|device| &device.device_id == wanted);
+                }
+                if devices.is_empty() {
+                    crate::debug::event("ble.notFound", || serde_json::json!({}));
+                }
                 devices.sort_by(|a, b| a.device_id.cmp(&b.device_id));
                 for device in devices {
                     let id = device.device_id.clone();
-                    if registered.contains(&id)
-                        || selected.as_ref().is_some_and(|wanted| wanted != &id)
-                    {
+                    if registered.contains(&id) {
                         continue;
                     }
                     match runtime.register(device, initialize.clone(), false).await {
@@ -118,7 +123,7 @@ async fn run<S: Scanner>(
 
 #[async_trait::async_trait]
 impl Scanner for BluetoothScanner {
-    async fn scan(&mut self) -> Result<Vec<AhaKey>> {
+    async fn scan(&mut self, runtime: &Runtime) -> Result<Vec<AhaKey>> {
         // CoreBluetooth owns a native event thread per adapter. Keep its handles
         // across cycles instead of creating a new manager for every scan.
         if self.adapters.is_none() {
@@ -138,15 +143,6 @@ impl Scanner for BluetoothScanner {
         let mut candidates = Vec::new();
         let mut scanning = false;
         for adapter in adapters {
-            if let Ok(devices) = adapter
-                .retrieve_peripherals(RetrievePeripheralsOptions {
-                    identifiers: None,
-                    services: Some(vec![uuid_from_u16(0x7340)]),
-                })
-                .await
-            {
-                candidates.extend(devices.into_iter().map(|p| (p, adapter.clone())));
-            }
             scanning |= adapter
                 .start_scan(ScanFilter {
                     services: vec![uuid_from_u16(0x7340)],
@@ -157,6 +153,22 @@ impl Scanner for BluetoothScanner {
         if scanning {
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
+        // Align the connected service snapshot with the OS pairing snapshot after the scan window.
+        let mut complete = true;
+        for adapter in adapters {
+            if let Ok(devices) = adapter
+                .retrieve_peripherals(RetrievePeripheralsOptions {
+                    identifiers: None,
+                    services: Some(vec![uuid_from_u16(0x7340)]),
+                })
+                .await
+            {
+                candidates.extend(devices.into_iter().map(|p| (p, adapter.clone())));
+            } else {
+                complete = false;
+            }
+        }
+        let system_count = candidates.len();
         for adapter in adapters {
             if let Ok(devices) = adapter.peripherals().await {
                 candidates.extend(devices.into_iter().map(|p| (p, adapter.clone())));
@@ -167,18 +179,28 @@ impl Scanner for BluetoothScanner {
         }
         let mut found = Vec::new();
         let mut seen = HashSet::new();
-        for (peripheral, adapter) in candidates {
+        let mut connected = Vec::new();
+        for (index, (peripheral, adapter)) in candidates.into_iter().enumerate() {
             let id = format!("x1-{}", peripheral.id());
             if !seen.insert(id.clone()) {
                 continue;
             }
             let Ok(Some(properties)) = peripheral.properties().await else {
+                if index < system_count {
+                    complete = false;
+                }
                 continue;
             };
             let name = properties.local_name.unwrap_or_default();
+            if index < system_count && name.is_empty() {
+                complete = false;
+            }
             let lower = name.to_lowercase();
             if !lower.starts_with("ahakey") && !lower.starts_with("vibe code") {
                 continue;
+            }
+            if index < system_count {
+                connected.push((id.clone(), name.clone()));
             }
             found.push(AhaKey {
                 device_id: id,
@@ -186,6 +208,9 @@ impl Scanner for BluetoothScanner {
                 hardware: Box::new(ModelX1::new(peripheral, adapter)),
             });
         }
+        runtime
+            .pairing
+            .scan(complete.then_some(connected.as_slice()), &found);
         Ok(found)
     }
     async fn stop_scan(&mut self) {

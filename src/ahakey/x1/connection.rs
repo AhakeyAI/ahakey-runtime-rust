@@ -93,6 +93,10 @@ impl ModelX1 {
                 std::future::ready(disconnected.then_some(()))
             });
         self.peripheral.connect().await.map_err(|error| {
+            #[cfg(target_os = "macos")]
+            if crate::runtime::pairing::mac::pairing_lost(&error) {
+                return Error("BLE_PAIRING_LOST");
+            }
             eprintln!("X1 BLE connect: {error}");
             Error("DEVICE_NOT_READY")
         })?;

@@ -6,6 +6,20 @@ use crate::{
 use serde_json::json;
 
 impl Runtime {
+    pub(super) async fn auto_connect(
+        &self,
+        id: &str,
+        hw: &mut dyn crate::ahakey::hardware::Hardware,
+    ) -> Result<HardwareState> {
+        if !self.pairing.allows_auto(id) {
+            return Err(Error("BLE_MANUAL_REQUIRED"));
+        }
+        let result = hw.connect().await;
+        if matches!(result, Err(Error("BLE_PAIRING_LOST"))) {
+            self.pairing.pause(id);
+        }
+        result
+    }
     pub async fn read_lever(&self, id: &str) -> Result<crate::wire::Device> {
         let receiver = {
             let mut state = self.state.lock().await;
@@ -80,6 +94,7 @@ impl Runtime {
         let entry = state.devices.get_mut(id).unwrap();
         let old = entry.device.clone();
         entry.device.connection_state = "ready".into();
+        entry.device.manual_connection_required = None;
         entry.device.battery_percent = hardware.battery;
         entry.device.work_mode = Some(hardware.work_mode);
         entry.device.lever_position = hardware.lever_position;

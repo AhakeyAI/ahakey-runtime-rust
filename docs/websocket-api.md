@@ -244,7 +244,11 @@ Unix 上 discovery 父目录必须为私有目录（通常 `0700`），文件以
 
 断开使用相同参数，将方法名改为 `device.disconnect`。成功响应仅表示控制任务入队，实际结果通过 `device.changed` 或重新订阅后的快照确认。这两种控制任务没有 `operationId`，不能通过 `operation.get` 查询。
 
-设备发现后默认尝试连接；意外断线后约每 3 秒重试。显式 `device.disconnect` 会关闭该设备的自动重连意图，直到调用 `device.connect`。连接失败可能经历反复的 `connecting` / `disconnected`，没有单独的连接失败 Operation。设备写入或控制任务占用 worker 时，其他变更可能返回 `BUSY`。
+设备发现后默认尝试连接，意外断线后约每 3 秒检查能否重连。显式 `device.disconnect` 会关闭该设备的自动重连，直到调用 `device.connect`。设备写入或控制任务占用 worker 时，其他变更可能返回 `BUSY`。
+
+在 macOS 上，Runtime 只对能够关联到系统配对记录的键盘自动连接。首次关联会匹配已连接的 X1 服务、设备名与系统配对记录。多台同名设备无法区分时，可逐台连接。地址只在本机保存。系统配对信息不可用或身份不明确时，设备快照中的 `manualConnectionRequired: true` 提示用户检查蓝牙设置并手动连接。
+
+系统移除已知配对记录或键盘报告配对失效后，Runtime 会单独暂停该设备的自动重连，重启后仍保留暂停状态。在系统蓝牙设置中重新配对，再调用 `device.connect`。手动连接成功后解除暂停，后续自动重连仍需有效的配对记录。
 
 `device.connect` 的设备 ID 必须来自 Runtime 已登记设备列表；它不是按任意蓝牙地址添加设备的接口。当前进程持续发现并登记匹配的 X1，每台设备使用独立 worker；可通过启动参数 `--device-id` 将发现限制为指定设备。
 

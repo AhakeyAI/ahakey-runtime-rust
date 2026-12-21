@@ -8,6 +8,7 @@ mod lever;
 mod oled;
 mod oled_edit;
 mod operations;
+pub(crate) mod pairing;
 mod readback;
 mod recovery;
 mod scan;
@@ -37,6 +38,7 @@ pub struct Runtime {
     pub instance_id: String,
     state: Mutex<State>,
     storage: Storage,
+    pub(crate) pairing: pairing::Directory,
     workers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     pub resources: crate::oled::Resources,
     voice_preferences_path: std::path::PathBuf,
@@ -54,6 +56,7 @@ impl Runtime {
         cloud: Arc<crate::cloud::Service>,
     ) -> Result<Arc<Self>> {
         let ahatype = cloud.view().await;
+        let pairing = pairing::Directory::open(path.with_extension("pairing.json"));
         let resources = crate::oled::Resources::new(path.with_extension("resources"))?;
         let fn_journal_path = path.with_extension("fn-mapping.json");
         let voice_preferences_path = path.with_extension("voice.json");
@@ -98,6 +101,7 @@ impl Runtime {
                 stopping: false,
                 device_scan: DeviceScan::default(),
             }),
+            pairing,
             workers: Mutex::new(vec![]),
             resources,
             voice_preferences_path,

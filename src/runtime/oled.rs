@@ -214,7 +214,7 @@ impl Runtime {
             let _ = hardware.disconnect().await;
             self.disconnected(&request.device_id).await;
             self.set_connecting(&request.device_id).await;
-            let status = hardware.connect().await?;
+            let status = self.auto_connect(&request.device_id, hardware).await?;
             let actual = hardware.oled_state().await?;
             let entry = actual
                 .entries

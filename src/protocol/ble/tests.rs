@@ -35,6 +35,9 @@ impl Hardware for Keyboard {
             .entry(self.id.clone())
             .or_default()
             .connections += 1;
+        if self.id == "lost" && self.metrics.lock().unwrap()[&self.id].connections == 1 {
+            return Err(Error("BLE_PAIRING_LOST"));
+        }
         self.inner.connect().await?;
         self.refresh().await
     }
@@ -67,7 +70,7 @@ struct FakeScanner {
 }
 #[async_trait::async_trait]
 impl Scanner for FakeScanner {
-    async fn scan(&mut self) -> Result<Vec<AhaKey>> {
+    async fn scan(&mut self, _runtime: &Runtime) -> Result<Vec<AhaKey>> {
         match self.receiver.recv().await.unwrap() {
             ScanResult::Failure => Err(Error("BLUETOOTH_UNAVAILABLE")),
             ScanResult::Devices(ids) => Ok(ids
@@ -270,4 +273,25 @@ async fn shutdown_cancels_active_discovery_without_waiting_for_scan_deadline() {
     let (_dir, runtime, _sender, _, stops, task) = setup(None, None, Duration::from_secs(60)).await;
     finish(runtime, task).await;
     assert_eq!(stops.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pairing_loss_stops_retries_until_verified_manual_connect() {
+    let (_dir, runtime, sender, metrics, _, task) = setup(None, None, Duration::from_secs(2)).await;
+    sender
+        .send(ScanResult::Devices(vec!["lost", "other"]))
+        .unwrap();
+    wait(&runtime, |s| ready(s, "other")).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(metrics.lock().unwrap()["lost"].connections, 1);
+    let snapshot = runtime.subscribe().await.0;
+    assert_eq!(snapshot["devices"][0]["manualConnectionRequired"], true);
+    assert!(
+        snapshot["devices"][1]
+            .get("manualConnectionRequired")
+            .is_none()
+    );
+    runtime.connect("lost", true).await.unwrap();
+    wait(&runtime, |s| ready(s, "lost") && ready(s, "other")).await;
+    finish(runtime, task).await;
 }
