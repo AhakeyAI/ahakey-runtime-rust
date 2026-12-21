@@ -23,6 +23,16 @@ qrcode = { version = "=0.14.1", default-features = false, features = ["svg"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Devices_HumanInterfaceDevice",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [dev-dependencies]
 jsonschema = { version = "=0.65.0", default-features = false }
 tokio = { version = "1.53.1", features = ["test-util"] }

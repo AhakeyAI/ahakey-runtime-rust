@@ -1,4 +1,5 @@
 //! Windows preview uses the native btleplug backend. Studio owns the Runtime stdin pipe.
+mod input;
 use crate::runtime::Runtime;
 use std::{path::PathBuf, sync::Arc};
 use tokio::task::JoinHandle;
@@ -12,13 +13,14 @@ pub fn quote_hook_path(value: &str) -> String {
 }
 
 pub fn start_native(
-    _runtime: Arc<Runtime>,
+    runtime: Arc<Runtime>,
     input_monitor: bool,
 ) -> std::io::Result<Vec<JoinHandle<()>>> {
+    let mut tasks = Vec::new();
     if input_monitor {
-        eprintln!("Input monitoring is unavailable on Windows.");
+        tasks.push(tokio::spawn(input::run(runtime)));
     }
-    Ok(Vec::new())
+    Ok(tasks)
 }
 
 #[test]

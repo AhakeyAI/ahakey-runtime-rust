@@ -142,6 +142,7 @@ pub struct Controller {
     pub session_auto_insert: bool,
     pub cloud_enabled: bool,
     session_cloud: bool,
+    use_configured_trigger: bool,
     pub pending_processing: Option<Processing>,
     press: press::PressGate,
     pub transcripts: transcripts::Store,
@@ -153,6 +154,7 @@ impl Controller {
             session_auto_insert: false,
             cloud_enabled: false,
             session_cloud: false,
+            use_configured_trigger: false,
             pending_processing: None,
             press: Default::default(),
             sender: None,
@@ -359,7 +361,7 @@ impl Controller {
         let action = if event.pressed {
             self.press.down(
                 event,
-                if self.view.applied_route.is_some() {
+                if self.view.applied_route.is_some() && !self.use_configured_trigger {
                     Trigger::Combined
                 } else {
                     self.view.preferences.trigger
@@ -440,6 +442,7 @@ impl Controller {
         }
         if event["type"] == "permissions" {
             self.view.available = true;
+            self.use_configured_trigger = event["useConfiguredTrigger"] == true;
             self.view.supports_processed_text =
                 event["supportsProcessedText"].as_bool().unwrap_or(false);
             if self.view.status == "unavailable" {
@@ -662,6 +665,26 @@ mod tests {
         c.native_event(json!({"type":"final", "sessionId":start["sessionId"], "text":"你好"}));
         assert_eq!(c.view.status, "completed");
         assert_eq!(c.view.text, "你好");
+    }
+    #[test]
+    fn configured_hold_can_override_combined_gesture_on_a_transcription_route() {
+        let (mut c, mut rx) = controller();
+        c.view.applied_route = Some(routes::Applied {
+            settings: routes::Settings {
+                preset: routes::Preset::AppTranscription,
+                policy: Default::default(),
+            },
+            action: routes::shortcut(109),
+        });
+        c.key(&key("hid-1", true));
+        assert!(c.view.press_pending);
+        assert!(rx.try_recv().is_err());
+        c.reset_press();
+        c.native_event(json!({"type":"permissions","speech":"granted","microphone":"granted","useConfiguredTrigger":true}));
+        c.key(&key("hid-1", true));
+        assert_eq!(rx.try_recv().unwrap()["command"], "start");
+        c.key(&key("hid-1", false));
+        assert_eq!(rx.try_recv().unwrap()["command"], "stop");
     }
     #[test]
     fn cancel_discards_late_results_and_never_inserts_them() {
