@@ -24,6 +24,9 @@ qrcode = { version = "=0.14.1", default-features = false, features = ["svg"] }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+clipboard-win = "5.5.0"
+cpal = "0.18.2"
+whisper-rs = "0.16.0"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",

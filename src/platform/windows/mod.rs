@@ -1,5 +1,8 @@
 //! Windows preview uses the native btleplug backend. Studio owns the Runtime stdin pipe.
+mod audio;
 mod input;
+mod model;
+mod voice;
 use crate::runtime::Runtime;
 use std::{path::PathBuf, sync::Arc};
 use tokio::task::JoinHandle;
@@ -16,7 +19,7 @@ pub fn start_native(
     runtime: Arc<Runtime>,
     input_monitor: bool,
 ) -> std::io::Result<Vec<JoinHandle<()>>> {
-    let mut tasks = Vec::new();
+    let mut tasks = vec![tokio::spawn(voice::run(runtime.clone()))];
     if input_monitor {
         tasks.push(tokio::spawn(input::run(runtime)));
     }
