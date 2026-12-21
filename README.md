@@ -92,6 +92,15 @@ Path('initial-configuration.json').write_text(json.dumps(source['configuration']
 PY
 ```
 
+## Windows 本地语音
+
+使用 x64 MSVC 工具链、CMake 和 LLVM（libclang）运行 `cargo build --locked --bins`。Windows 依赖由 Cargo 按目标选择。Studio 随内置 Runtime 启用 `--input-monitor`，独立运行时此参数开启 AhaKey F18 监听。手动试录不依赖键盘。`--mock` 不启动原生采集。
+
+- `voice.control` 的 `refresh` 和启动流程只检查本地文件。若安装包内置了模型，优先校验并读取 Runtime 旁的 `models/ggml-base-q5_1.bin`，无需下载。`permissions` 可按用户请求下载 [Whisper Base Q5_1 多语言模型](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-base-q5_1.bin) 到 `%LOCALAPPDATA%\AhaKey\runtime\models\ggml-base-q5_1.bin`。也可离线复制文件后刷新。加载前校验 59,707,625 字节和 SHA-256。模型随进程缓存。
+- `voice.microphone=granted` 表示找到可用的默认输入配置，开始录音时由系统检查麦克风权限。`voice.speech` 返回 `missing`、`loading`、`downloading`、`granted`、`invalid`、`storageError`、`downloadFailed` 或 `loadFailed`。
+- 录音在内存中混为 16 kHz 单声道，最多 120 秒。松开或停止后使用 CPU 识别中文、英文或日文。沿用共享会话 ID、手势、取消、保留结果和复制回执。只在启用 AhaType 且当前模式和手势选中整理时发送文字。开启自动输入后，只有实体语音按键的会话才会绑定原输入框。Windows 在输出前核对前台进程、窗口、控件和可编辑状态。密码框、输入目标变化或无法核对时保留结果供复制。
+- Windows 模型回归可将模型和一段含“今天”及“中文”的 16 kHz 单声道、f32 小端 PCM 文件 `zh.f32` 放在同一目录，设置 `AHAKEY_TEST_VOICE_DIR` 指向该目录，再运行 `cargo test --locked --lib platform::windows -- --include-ignored`。该测试模拟 F18 按下和松开。麦克风权限、实体键及断开重连需在 Windows 真机验证。
+
 ## 开发
 
 在仓库根目录运行 `cargo quick`，用模拟设备快速检查按键语音、审批、配置写入、OLED 和断线恢复等核心流程。它复用全量回归中以 `smoke_` 开头的 16 项集成测试。只测某个模块时用 `cargo test --locked --test runtime hooks::`，把 `hooks` 换成对应模块名。
@@ -108,6 +117,9 @@ python3 scripts/check-studio-client.py --studio '../AhaKey Studio'
 | 文件 | 职责 |
 | --- | --- |
 | `src/main.rs` / `app/` | 启动入口、参数解析、信号与退出 |
+| `src/platform/macos/` | CoreBluetooth 连接与配对、终端身份、启动 `native/macos/` 的输入和语音助手 |
+| `src/platform/windows/` | Windows 运行目录、Hook 路径、Raw Input 语音键监听、WASAPI 录音和 Whisper 本地转写 |
+| `src/platform/portable.rs` | Windows 等平台复用的标准蓝牙连接逻辑及无终端追踪时的行为 |
 | `src/ipc/` / `wire.rs` | WebSocket 收发、认证、订阅、RPC 分发与对外数据 |
 | `src/configuration/` | 配置、动作、读回和独立改键模型 |
 | `src/runtime/` | 设备所有权、工作循环、配置和图片操作调度 |
