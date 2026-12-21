@@ -3,6 +3,7 @@
 use super::{
     audio::{self, Capture},
     model::{self, Model},
+    paste::Target,
 };
 use crate::runtime::Runtime;
 use serde_json::{Value, json};
@@ -98,7 +99,7 @@ impl Jobs {
     }
 }
 
-async fn output(runtime: &Arc<Runtime>, command: &Value, id: &str) {
+async fn output(runtime: &Arc<Runtime>, command: &Value, id: &str, target: &mut Option<Target>) {
     let result = match command["command"].as_str() {
         Some("copyText") => {
             let copied = command["text"]
@@ -126,7 +127,12 @@ async fn output(runtime: &Arc<Runtime>, command: &Value, id: &str) {
             if command["command"] == "resolve" && command["autoInsert"] != true {
                 return;
             }
-            "insertFailed"
+            if let Some(destination) = target.take_if(|t| t.matches(id))
+                && destination.send()
+            {
+                return;
+            }
+            "targetChanged"
         }
         _ => return,
     };
@@ -158,6 +164,7 @@ pub(super) async fn run(runtime: Arc<Runtime>) {
     let mut loading = JoinSet::new();
     let mut jobs = Jobs::default();
     let mut recording: Option<Recording> = None;
+    let mut target: Option<Target> = None;
     report(&runtime, audio::microphone(), "loading").await;
     loading.spawn(prepare(false));
     loop {
@@ -177,6 +184,7 @@ pub(super) async fn run(runtime: Arc<Runtime>) {
                 if let Ok(event) = result {
                     if let Some(id) = event["sessionId"].as_str() {
                         jobs.flags.remove(id);
+                        if event["type"] == "error" {target.take_if(|t| t.matches(id));}
                     }
                     runtime.voice_event(event).await;
                 }
@@ -191,6 +199,7 @@ pub(super) async fn run(runtime: Arc<Runtime>) {
             }, if recording.is_some() => {
                 let current = recording.take().unwrap();
                 if failed {
+                    target = None;
                     error(&runtime, &current.id, "VOICE_RECORDING_FAILED").await;
                 } else if let Some(model) = &model {
                     runtime.voice_event(json!({"type":"finalizing","sessionId":current.id})).await;
@@ -219,11 +228,20 @@ pub(super) async fn run(runtime: Arc<Runtime>) {
                 }
             }
             Some("start") => {
+                target = None;
                 if model.is_none() {
                     error(&runtime, id, "VOICE_OFFLINE_UNAVAILABLE").await;
                 } else if recording.is_some() || jobs.tasks.len() >= 2 {
                     error(&runtime, id, "VOICE_BUSY").await;
                 } else {
+                    // Manual trial recordings have no gesture and never acquire a paste target.
+                    let view = runtime.voice().await;
+                    if view.session_id.as_deref() != Some(id) {
+                        continue;
+                    }
+                    if !command["gesture"].is_null() && view.preferences.auto_insert {
+                        target = Target::begin(&runtime, id);
+                    }
                     match Capture::start() {
                         Ok(source) => {
                             recording = Some(Recording {
@@ -237,6 +255,7 @@ pub(super) async fn run(runtime: Arc<Runtime>) {
                                 .await;
                         }
                         Err(code) => {
+                            target = None;
                             error(&runtime, id, code).await;
                             if code == "VOICE_MICROPHONE_DENIED" {
                                 report(&runtime, "denied", "granted").await;
@@ -252,6 +271,7 @@ pub(super) async fn run(runtime: Arc<Runtime>) {
                 }
             }
             Some("cancel") => {
+                target.take_if(|t| t.matches(id));
                 if owns_capture {
                     recording = None;
                 }
@@ -259,7 +279,7 @@ pub(super) async fn run(runtime: Arc<Runtime>) {
                     flag.store(true, Ordering::Relaxed);
                 }
             }
-            _ => output(&runtime, &command, id).await,
+            _ => output(&runtime, &command, id, &mut target).await,
         }
     }
 }

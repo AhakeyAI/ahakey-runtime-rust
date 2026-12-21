@@ -2,6 +2,7 @@
 mod audio;
 mod input;
 mod model;
+mod paste;
 mod voice;
 use crate::runtime::Runtime;
 use std::{path::PathBuf, sync::Arc};

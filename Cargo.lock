@@ -33,6 +33,7 @@ dependencies = [
  "tokio-tungstenite",
  "uuid",
  "whisper-rs",
+ "windows",
  "windows-sys 0.61.2",
 ]
 
