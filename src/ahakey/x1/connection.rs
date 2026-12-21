@@ -4,8 +4,6 @@ use crate::{
     error::{Error, Result},
 };
 use async_trait::async_trait;
-#[cfg(target_os = "macos")]
-use btleplug::api::RetrievePeripheralsOptions;
 use btleplug::api::{Central, CentralEvent, Peripheral as _, WriteType, bleuuid::uuid_from_u16};
 use futures_util::StreamExt;
 use std::time::Duration;
@@ -67,28 +65,8 @@ impl ModelX1 {
         outcome
     }
     pub(super) async fn open(&mut self) -> Result<HardwareState> {
-        #[cfg(target_os = "macos")]
-        {
-            // CoreBluetooth removes the internal peripheral on disconnect. Keeping
-            // a Rust Peripheral clone alive does not keep that registration alive.
-            // Reacquire by stable ID before connecting, including after timeouts.
-            let id = self.peripheral.id();
-            let peripherals = self
-                ._adapter
-                .retrieve_peripherals(RetrievePeripheralsOptions {
-                    identifiers: Some(vec![id.clone()]),
-                    services: None,
-                })
-                .await
-                .map_err(|error| {
-                    eprintln!("X1 BLE retrieve_peripherals: {error}");
-                    Error("DEVICE_NOT_READY")
-                })?;
-            self.peripheral = peripherals
-                .into_iter()
-                .find(|p| p.id() == id)
-                .ok_or(Error("DEVICE_NOT_READY"))?;
-        }
+        crate::platform::bluetooth::prepare_connection(&self._adapter, &mut self.peripheral)
+            .await?;
         let id = self.peripheral.id();
         let disconnects = self
             ._adapter
@@ -101,8 +79,7 @@ impl ModelX1 {
                 std::future::ready(disconnected.then_some(()))
             });
         self.peripheral.connect().await.map_err(|error| {
-            #[cfg(target_os = "macos")]
-            if crate::runtime::pairing::mac::pairing_lost(&error) {
+            if crate::platform::bluetooth::pairing_lost(&error) {
                 return Error("BLE_PAIRING_LOST");
             }
             eprintln!("X1 BLE connect: {error}");

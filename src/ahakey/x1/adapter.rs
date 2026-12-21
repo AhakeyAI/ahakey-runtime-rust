@@ -77,15 +77,7 @@ impl Hardware for ModelX1 {
         if self.information.is_none() {
             return;
         }
-        // CoreBluetooth reads the connected peripheral; never reuse scan RSSI.
-        #[cfg(target_os = "macos")]
-        let signal = tokio::time::timeout(Duration::from_millis(500), self.peripheral.read_rssi())
-            .await
-            .ok()
-            .and_then(std::result::Result::ok)
-            .and_then(crate::ahakey::information::Signal::observed);
-        #[cfg(not(target_os = "macos"))]
-        let signal = None;
+        let signal = crate::platform::bluetooth::signal(&self.peripheral).await;
         if let Some(info) = &mut self.information {
             info.signal = signal;
         }

@@ -1,6 +1,6 @@
 use crate::error::{Error, Result};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::Write,
     path::Path,
 };
@@ -26,7 +26,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         file.sync_all()?;
         fs::rename(&temporary, path)?;
         #[cfg(unix)]
-        File::open(parent)?.sync_all()?;
+        fs::File::open(parent)?.sync_all()?;
         Ok(())
     })();
     if result.is_err() {

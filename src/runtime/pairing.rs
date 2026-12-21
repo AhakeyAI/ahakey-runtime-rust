@@ -15,17 +15,14 @@ struct Saved {
 struct State {
     saved: Saved,
     managed: BTreeSet<String>,
-    #[cfg(any(target_os = "macos", test))]
     previous: Option<(BTreeSet<String>, BTreeSet<String>)>,
 }
-#[cfg(any(target_os = "macos", test))]
 #[derive(Deserialize)]
-struct Peer {
+pub(crate) struct Peer {
     address: String,
     name: String,
     connected: bool,
 }
-#[cfg(any(target_os = "macos", test))]
 fn normalized(address: &str) -> String {
     address.trim().replace(':', "-").to_ascii_lowercase()
 }
@@ -70,19 +67,17 @@ impl Directory {
         devices: Option<&[(String, String)]>,
         discovered: &[crate::ahakey::device::AhaKey],
     ) {
-        #[cfg(target_os = "macos")]
-        {
-            self.state
-                .lock()
-                .unwrap()
-                .managed
-                .extend(discovered.iter().map(|device| device.device_id.clone()));
-            if let Some(devices) = devices {
-                self.observe(devices, mac::peers());
-            }
+        if !crate::platform::bluetooth::VERIFY_PAIRING {
+            return;
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = (devices, discovered);
+        self.state
+            .lock()
+            .unwrap()
+            .managed
+            .extend(discovered.iter().map(|device| device.device_id.clone()));
+        if let Some(devices) = devices {
+            self.observe(devices, crate::platform::bluetooth::peers());
+        }
     }
     pub(super) fn allows_auto(&self, id: &str) -> bool {
         let state = self.state.lock().unwrap();
@@ -96,16 +91,8 @@ impl Directory {
             return false;
         }
         drop(state);
-        #[cfg(target_os = "macos")]
-        {
-            self.allowed(id, mac::peers().as_deref())
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            true
-        }
+        self.allowed(id, crate::platform::bluetooth::peers().as_deref())
     }
-    #[cfg(any(target_os = "macos", test))]
     fn allowed(&self, id: &str, peers: Option<&[Peer]>) -> bool {
         let Some(peers) = peers else {
             return false;
@@ -126,7 +113,6 @@ impl Directory {
     }
     // Compare two complete service snapshots. Do not infer from discovery order or
     // from a single unrelated connected device. A cold start needs a unique name on both sides.
-    #[cfg(any(target_os = "macos", test))]
     fn observe(&self, devices: &[(String, String)], peers: Option<Vec<Peer>>) {
         let mut state = self.state.lock().unwrap();
         let Some(peers) = peers else {
@@ -193,49 +179,9 @@ impl Directory {
     }
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) mod mac {
-    use super::Peer;
-    use std::ffi::{CStr, CString, c_char};
-    unsafe extern "C" {
-        fn ahakey_paired_devices() -> *mut c_char;
-        fn ahakey_pairing_removed(message: *const c_char) -> bool;
-    }
-    pub(super) fn peers() -> Option<Vec<Peer>> {
-        // Pairing.m returns a strdup buffer or NULL. No Objective-C references escape.
-        unsafe {
-            let json = ahakey_paired_devices();
-            if json.is_null() {
-                return None;
-            }
-            let peers = serde_json::from_slice(CStr::from_ptr(json).to_bytes()).ok();
-            libc::free(json.cast());
-            peers
-        }
-    }
-    pub(crate) fn pairing_lost(error: &btleplug::Error) -> bool {
-        if let btleplug::Error::RuntimeError(text) = error
-            && let Ok(message) = CString::new(text.as_str())
-        {
-            // The C string is borrowed only for the duration of this call.
-            return unsafe { ahakey_pairing_removed(message.as_ptr()) };
-        }
-        false
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_pairing_loss_does_not_match_generic_disconnects() {
-        let lost =
-            |message: &str| mac::pairing_lost(&btleplug::Error::RuntimeError(message.into()));
-        assert!(lost("Peer removed pairing information."));
-        assert!(!lost("Connection failed"));
-        assert!(!lost("The peripheral disconnected."));
-    }
 
     #[test]
     fn binding_requires_unique_evidence_and_forgetting_survives_restart() {

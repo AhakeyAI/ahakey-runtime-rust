@@ -13,21 +13,7 @@ pub fn default_path() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("AHAKEY_RUNTIME_DISCOVERY") {
         return Ok(path.into());
     }
-    #[cfg(target_os = "macos")]
-    let directory = PathBuf::from(std::env::var_os("HOME").ok_or(Error("HOME_UNAVAILABLE"))?)
-        .join("Library/Application Support/AhaKey/runtime");
-    #[cfg(target_os = "windows")]
-    let directory =
-        PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(Error("HOME_UNAVAILABLE"))?)
-            .join("AhaKey/runtime");
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let directory = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or(
-            PathBuf::from(std::env::var_os("HOME").ok_or(Error("HOME_UNAVAILABLE"))?)
-                .join(".local/state"),
-        )
-        .join("ahakey");
+    let directory = crate::platform::runtime_directory().ok_or(Error("HOME_UNAVAILABLE"))?;
     Ok(directory.join("discovery.json"))
 }
 

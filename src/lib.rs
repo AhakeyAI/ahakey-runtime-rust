@@ -12,6 +12,7 @@ pub mod operation;
 // Compatibility with existing Rust clients.
 pub use operation as mutation;
 pub mod oled;
+pub mod platform;
 pub mod protocol;
 pub mod runtime;
 pub mod storage;

@@ -75,25 +75,10 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             initialize,
         )))
     };
-    let voice_helper = std::env::current_exe()?
-        .with_file_name("AhaKey Speech.app")
-        .join("Contents/MacOS/ahakey-speech");
-    let voice_task = if cfg!(target_os = "macos") && !mock && voice_helper.is_file() {
-        Some(tokio::spawn(ahakey_runtime_rust::voice::native::run(
-            runtime.clone(),
-            voice_helper,
-        )))
+    let native_tasks = if mock {
+        Vec::new()
     } else {
-        None
-    };
-    let input_task = if input_monitor && !mock {
-        let helper = std::env::current_exe()?.with_file_name("ahakey-input-monitor");
-        Some(tokio::spawn(ahakey_runtime_rust::input::monitor(
-            runtime.clone(),
-            helper,
-        )))
-    } else {
-        None
+        ahakey_runtime_rust::platform::start_native(runtime.clone(), input_monitor)?
     };
     let mut serving = tokio::spawn(ipc::serve(listener, runtime.clone(), token));
     let hook_runtime = runtime.clone();
@@ -122,11 +107,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     discovery.unpublish();
     hook_expiry.abort();
     let _ = hook_expiry.await;
-    if let Some(task) = voice_task {
-        task.abort();
-        let _ = task.await;
-    }
-    if let Some(task) = input_task {
+    for task in native_tasks {
         task.abort();
         let _ = task.await;
     }

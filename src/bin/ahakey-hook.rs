@@ -1,5 +1,6 @@
 //! Stdio adapter for Claude Code, Cursor, Codex and Kimi Code. Never executes tool input.
 use ahakey_runtime_rust::hooks::{ExecutionHost, HookEvent, hook_output};
+use ahakey_runtime_rust::platform::{parent_host, quote_hook_path};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{io::Read, path::PathBuf, time::Duration};
@@ -227,14 +228,18 @@ async fn send(
     }
     Ok(result["decision"].as_str().unwrap_or("defer").into())
 }
-fn quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
 fn config(tool: &str, path: Option<&std::path::Path>) -> Result<Value, Box<dyn std::error::Error>> {
     let executable = std::env::current_exe()?;
-    let mut command = format!("{} --tool {}", quote(&executable.to_string_lossy()), tool);
+    let mut command = format!(
+        "{} --tool {}",
+        quote_hook_path(&executable.to_string_lossy()),
+        tool
+    );
     if let Some(path) = path {
-        command.push_str(&format!(" --discovery {}", quote(&path.to_string_lossy())));
+        command.push_str(&format!(
+            " --discovery {}",
+            quote_hook_path(&path.to_string_lossy())
+        ));
     }
     let events: &[&str] = if tool == "workBuddy" {
         &["UserPromptSubmit", "Stop", "SessionEnd"]
@@ -296,78 +301,13 @@ fn config(tool: &str, path: Option<&std::path::Path>) -> Result<Value, Box<dyn s
     })
 }
 
-// Port of #205 HookExecutionHost. Classify the local launcher, then discard
-// process metadata. Neither a path nor an environment value is sent to Runtime.
-#[cfg(any(target_os = "macos", test))]
-fn bundle_host(path: &str) -> Option<ExecutionHost> {
-    for part in path.rsplit('/') {
-        match part.to_ascii_lowercase().as_str() {
-            "orca.app" => return Some(ExecutionHost::Orca),
-            "t3 code.app" | "t3code.app" => return Some(ExecutionHost::T3Code),
-            "lobehub.app" | "lobe hub.app" => return Some(ExecutionHost::LobeHub),
-            _ => {}
-        }
-    }
-    None
-}
 fn host() -> Option<ExecutionHost> {
-    #[cfg(target_os = "macos")]
-    {
-        // The process records are fixed-size C structs. Do not inspect another user's path.
-        let mut pid = unsafe { libc::getppid() };
-        for _ in 0..24 {
-            if pid <= 1 {
-                break;
-            }
-            let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
-            let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-            if unsafe {
-                libc::proc_pidinfo(
-                    pid,
-                    libc::PROC_PIDTBSDINFO,
-                    0,
-                    info.as_mut_ptr().cast(),
-                    size,
-                )
-            } != size
-            {
-                break;
-            }
-            let info = unsafe { info.assume_init() };
-            if info.pbi_uid != unsafe { libc::geteuid() } {
-                break;
-            }
-            let mut path = [0u8; 4096];
-            let count =
-                unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
-            if count > 0
-                && let Some(bytes) = path.get(..count as usize)
-                && let Some(host) = bundle_host(&String::from_utf8_lossy(bytes))
-            {
-                return Some(host);
-            }
-            pid = info.pbi_ppid as i32;
-        }
+    if let Some(host) = parent_host() {
+        return Some(host);
     }
     let present = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     if present("ORCA_WORKTREE_ID") && present("ORCA_TERMINAL_HANDLE") {
         return Some(ExecutionHost::Orca);
     }
     present("T3CODE_HOST_ID").then_some(ExecutionHost::T3Code)
-}
-#[test]
-fn launcher_uses_complete_bundle_names_only() {
-    assert_eq!(
-        bundle_host("/Applications/T3 Code.app/Contents/MacOS/T3"),
-        Some(ExecutionHost::T3Code)
-    );
-    assert_eq!(
-        bundle_host("/Applications/LobeHub.app/Contents/Plugin.app/program"),
-        Some(ExecutionHost::LobeHub)
-    );
-    assert_eq!(bundle_host("/Applications/OtherOrca.app/program"), None);
-    assert_eq!(
-        serde_json::to_value(ExecutionHost::T3Code).unwrap(),
-        "t3Code"
-    );
 }
