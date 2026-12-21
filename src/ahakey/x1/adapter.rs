@@ -11,6 +11,13 @@ use btleplug::api::Peripheral as _;
 use std::time::Duration;
 #[async_trait]
 impl Hardware for ModelX1 {
+    fn set_read_cancellation(
+        &mut self,
+        signal: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> bool {
+        self.read_cancel = signal;
+        true
+    }
     async fn show_ide_state(
         &mut self,
         index: Option<u8>,
@@ -269,7 +276,7 @@ impl Hardware for ModelX1 {
             Err(error)
                 if matches!(
                     error.0,
-                    "UNSUPPORTED_CONFIGURATION" | "CONFIGURATION_CHANGED"
+                    "UNSUPPORTED_CONFIGURATION" | "CONFIGURATION_CHANGED" | "READ_CANCELLED"
                 ) => {}
             Err(_) => {
                 let _ = self.disconnect().await;
@@ -294,7 +301,7 @@ impl Hardware for ModelX1 {
         if result.as_ref().is_err_and(|error| {
             !matches!(
                 error.0,
-                "UNSUPPORTED_CONFIGURATION" | "CONFIGURATION_CHANGED"
+                "UNSUPPORTED_CONFIGURATION" | "CONFIGURATION_CHANGED" | "READ_CANCELLED"
             )
         }) {
             let _ = self.disconnect().await;

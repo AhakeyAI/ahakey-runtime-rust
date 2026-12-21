@@ -11,6 +11,14 @@ use futures_util::StreamExt;
 use std::time::Duration;
 impl ModelX1 {
     pub(super) async fn exchange(&mut self, command: &[u8]) -> Result<Vec<u8>> {
+        // Do not abort an in-flight GATT exchange: an old reply could satisfy the next write.
+        if self
+            .read_cancel
+            .as_ref()
+            .is_some_and(|cancel| *cancel.borrow())
+        {
+            return Err(Error("READ_CANCELLED"));
+        }
         let started = std::time::Instant::now();
         crate::debug::event("ble.tx", || {
             serde_json::json!({

@@ -6,6 +6,16 @@ use crate::{
 };
 use serde_json::{Value, json};
 pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> Result<Value> {
+    let mut params = params;
+    let read_id = if matches!(method, "lever.get" | "oled.get" | "device.control") {
+        if let Some(value) = params.as_object_mut().and_then(|p| p.remove("readId")) {
+            Some(decode::<uuid::Uuid>(value)?.to_string())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     match method {
         "hooks.get" => Ok(runtime.hooks().await),
         "hooks.configure" => runtime.configure_hooks(decode(params)?).await,
@@ -123,6 +133,19 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
             let _: Empty = decode(params)?;
             Ok(json!(runtime.request_device_scan().await?))
         }
+        "configuration.cancelRead" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct CancelRead {
+                device_id: String,
+                request_id: String,
+            }
+            let params: CancelRead = decode(params)?;
+            let cancelled = runtime
+                .cancel_read(&params.device_id, &params.request_id)
+                .await?;
+            Ok(json!({"cancelled":cancelled}))
+        }
         "configuration.readComponent" => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -149,14 +172,26 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
             let operation = runtime.edit_lever(decode(params)?).await?;
             Ok(json!({"operationId":operation.operation_id,"status":operation.status}))
         }
-        "device.control" => runtime.device_control(decode(params)?).await,
+        "device.control" => {
+            runtime
+                .device_control_with_id(decode(params)?, read_id)
+                .await
+        }
         "lever.get" => {
             let params: DeviceParams = decode(params)?;
-            Ok(json!(runtime.read_lever(&params.device_id).await?))
+            Ok(json!(
+                runtime
+                    .read_lever_with_id(&params.device_id, read_id)
+                    .await?
+            ))
         }
         "oled.get" => {
             let params: DeviceParams = decode(params)?;
-            Ok(json!(runtime.oled_state(&params.device_id).await?))
+            Ok(json!(
+                runtime
+                    .oled_state_with_id(&params.device_id, read_id)
+                    .await?
+            ))
         }
         "oled.edit" => {
             let operation = runtime.edit_oled(decode(params)?).await?;

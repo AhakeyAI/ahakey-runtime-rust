@@ -6,6 +6,14 @@ use async_trait::async_trait;
 /// Called exclusively by one device worker: there is never more than one ACK in flight.
 #[async_trait]
 pub trait Hardware: Send {
+    /// Stream transports with unnumbered replies must finish the current command
+    /// before stopping a read. Other models may drop the pending read future.
+    fn set_read_cancellation(
+        &mut self,
+        _signal: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> bool {
+        false
+    }
     async fn show_ide_state(
         &mut self,
         _index: Option<u8>,

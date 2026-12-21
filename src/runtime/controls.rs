@@ -14,7 +14,22 @@ use tokio::sync::oneshot;
 
 impl Runtime {
     pub async fn device_control(&self, request: Request) -> Result<Value> {
+        self.device_control_with_id(request, None).await
+    }
+    pub(crate) async fn device_control_with_id(
+        &self,
+        request: Request,
+        read_id: Option<String>,
+    ) -> Result<Value> {
         request.control.validate()?;
+        if read_id.is_some()
+            && !matches!(
+                request.control,
+                Control::ReadLights { .. } | Control::ReadRestore {} | Control::ReadStandby {}
+            )
+        {
+            return Err(Error("INVALID_PARAMS"));
+        }
         let (sender, receiver) = oneshot::channel();
         {
             let mut state = self.state.lock().await;
@@ -50,6 +65,7 @@ impl Runtime {
                 .sender
                 .try_send(Job::Control(request, sender))
                 .map_err(|_| Error("BUSY"))?;
+            entry.active_read = read_id.map(super::readback::ActiveRead::new);
             entry.busy = true;
         }
         receiver.await.map_err(|_| Error("DEVICE_DISCONNECTED"))?
@@ -78,6 +94,14 @@ impl Runtime {
         if let Control::ReadLights { mode } | Control::Light { mode, .. } = request.control {
             let mut state = self.state.lock().await;
             let entry = state.devices.get_mut(id).ok_or(Error("DEVICE_NOT_FOUND"))?;
+            if entry
+                .active_read
+                .as_ref()
+                .is_some_and(|read| read.cancelled())
+            {
+                // The worker still handles transport errors, but this read no longer owns the cache.
+                return result;
+            }
             let doc = &mut entry.document;
             let full_read = matches!(request.control, Control::ReadLights { .. });
             let selection = ReadSelection(vec![ReadTarget::Lights { mode }]);

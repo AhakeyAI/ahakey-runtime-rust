@@ -141,6 +141,7 @@ impl Runtime {
                 },
                 sender,
                 busy: false,
+                active_read: None,
                 desired_connected: true,
                 pending_ide: None,
                 lighting_supported: false,
@@ -169,6 +170,9 @@ impl Runtime {
             let _ = state.voice.cancel();
             state.hooks.deactivate();
             for entry in state.devices.values() {
+                if let Some(read) = &entry.active_read {
+                    read.cancel();
+                }
                 if let Some((_, pause)) = &entry.upload_pause {
                     pause.send_replace(true);
                 }

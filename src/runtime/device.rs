@@ -21,6 +21,13 @@ impl Runtime {
         result
     }
     pub async fn read_lever(&self, id: &str) -> Result<crate::wire::Device> {
+        self.read_lever_with_id(id, None).await
+    }
+    pub(crate) async fn read_lever_with_id(
+        &self,
+        id: &str,
+        read_id: Option<String>,
+    ) -> Result<crate::wire::Device> {
         let receiver = {
             let mut state = self.state.lock().await;
             if state.stopping {
@@ -38,6 +45,7 @@ impl Runtime {
                 .sender
                 .try_send(Job::ReadLever(sender))
                 .map_err(|_| Error("BUSY"))?;
+            entry.active_read = read_id.map(super::readback::ActiveRead::new);
             entry.busy = true;
             receiver
         };

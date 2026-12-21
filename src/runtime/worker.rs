@@ -190,6 +190,7 @@ impl Runtime {
                         let _ = reply.send(result);
                         continue;
                     }
+                    let guard = self.start_read(&id, hardware.as_mut()).await;
                     let result = if reply.is_closed() {
                         Err(Error("CANCELLED"))
                     } else {
@@ -199,7 +200,7 @@ impl Runtime {
                                 crate::ahakey::controls::Control::Presentation { .. } => 50,
                                 _ => 14,
                             }),
-                            self.run_control(hardware.as_mut(), &request),
+                            guard.run(self.run_control(hardware.as_mut(), &request)),
                         )
                         .await
                         .unwrap_or(Err(Error("DEVICE_TIMEOUT")))
@@ -239,25 +240,38 @@ impl Runtime {
                         connected = false;
                         self.disconnected(&id).await;
                     }
-                    self.state.lock().await.devices.get_mut(&id).unwrap().busy = false;
-                    let _ = reply.send(result);
+                    self.finish_read(&id, hardware.as_mut()).await;
+                    let _ = reply.send(if guard.cancelled() {
+                        Err(Error("READ_CANCELLED"))
+                    } else {
+                        result
+                    });
                     continue;
                 }
                 Some(Job::ReadLever(reply)) => {
-                    let result =
-                        tokio::time::timeout(Duration::from_secs(3), hardware.refresh_lever())
-                            .await
-                            .unwrap_or(Err(Error("DEVICE_TIMEOUT")));
+                    let guard = self.start_read(&id, hardware.as_mut()).await;
+                    let result = tokio::time::timeout(
+                        Duration::from_secs(3),
+                        guard.run(hardware.refresh_lever()),
+                    )
+                    .await
+                    .unwrap_or(Err(Error("DEVICE_TIMEOUT")));
                     if let Ok(reading) = &result {
-                        self.publish_hardware(&id, &reading.hardware, hardware.information())
-                            .await;
-                    } else {
+                        if !guard.cancelled() {
+                            self.publish_hardware(&id, &reading.hardware, hardware.information())
+                                .await;
+                        }
+                    } else if !matches!(result, Err(Error("READ_CANCELLED"))) {
                         let _ = hardware.disconnect().await;
                         connected = false;
                         self.disconnected(&id).await;
                     }
-                    self.state.lock().await.devices.get_mut(&id).unwrap().busy = false;
-                    let _ = reply.send(result);
+                    self.finish_read(&id, hardware.as_mut()).await;
+                    let _ = reply.send(if guard.cancelled() {
+                        Err(Error("READ_CANCELLED"))
+                    } else {
+                        result
+                    });
                     continue;
                 }
                 Some(Job::Apply(request)) => {
@@ -305,19 +319,22 @@ impl Runtime {
                     continue;
                 }
                 Some(Job::ReadOled(reply)) => {
-                    let result = hardware.oled_state().await;
+                    let guard = self.start_read(&id, hardware.as_mut()).await;
+                    let result = guard.run(hardware.oled_state()).await;
                     self.publish_information(&id, hardware.information()).await;
-                    if result
-                        .as_ref()
-                        .err()
-                        .is_some_and(|error| error.0 != "UNSUPPORTED_CAPABILITY")
-                    {
+                    if result.as_ref().err().is_some_and(|error| {
+                        !matches!(error.0, "UNSUPPORTED_CAPABILITY" | "READ_CANCELLED")
+                    }) {
                         let _ = hardware.disconnect().await;
                         connected = false;
                         self.disconnected(&id).await;
                     }
-                    self.state.lock().await.devices.get_mut(&id).unwrap().busy = false;
-                    let _ = reply.send(result);
+                    self.finish_read(&id, hardware.as_mut()).await;
+                    let _ = reply.send(if guard.cancelled() {
+                        Err(Error("READ_CANCELLED"))
+                    } else {
+                        result
+                    });
                     continue;
                 }
                 Some(Job::Disconnect) => {

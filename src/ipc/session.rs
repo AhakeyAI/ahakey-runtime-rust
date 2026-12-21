@@ -9,13 +9,13 @@ use crate::{runtime::Runtime, wire::METHODS};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_tungstenite::{
     accept_hdr_async_with_config,
     tungstenite::{Message, protocol::WebSocketConfig},
 };
 pub(super) async fn session(
-    stream: TcpStream,
+    stream: impl AsyncRead + AsyncWrite + Unpin,
     runtime: Arc<Runtime>,
     token: String,
 ) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -36,6 +36,9 @@ pub(super) async fn session(
     let auth_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let outgoing = tokio::select! {
+            // Poll newly enqueued reads before accepting a following cancellation.
+            biased;
+            Some(reply) = observations.next(), if !observations.is_empty() => reply,
             _ = tokio::time::sleep_until(auth_deadline), if !client.authenticated => break,
             event = async {
                 match &mut client.subscription {
@@ -49,7 +52,6 @@ pub(super) async fn session(
                     "subscriptionId": client.subscription.as_ref().unwrap().0, "instanceId": runtime.instance_id,
                     "sequence": event.sequence.to_string(), "type": event.kind, "data": event.data }})
             }
-            Some(reply) = observations.next(), if !observations.is_empty() => reply,
             message = socket.next() => {
                 let Some(message) = message else { break; };
                 let text = match message? {
@@ -80,7 +82,9 @@ pub(super) async fn session(
                     }
                 };
                 let started = std::time::Instant::now();
-                if client.authenticated && observation(&request) && observations.len() < 4 {
+                // Reserve one extra slot for cancellation even with four blocked reads.
+                let capacity=if request.method=="configuration.cancelRead" {5} else {4};
+                if client.authenticated && observation(&request) && observations.len() < capacity {
                     observations.push(observe(runtime.clone(),request));
                     continue;
                 }
@@ -108,10 +112,12 @@ fn observation(request: &Request) -> bool {
             request.params["action"].as_str(),
             Some("prepare" | "verify")
         ),
+        "configuration.cancelRead" => true,
         "voice.setup" => request.params["action"] == "prepare",
+        "lever.get" | "oled.get" => request.params.get("readId").is_some(),
         "device.control" => matches!(
             request.params["control"]["action"].as_str(),
-            Some("readLights" | "verifyRestore")
+            Some("readLights" | "readRestore" | "readStandby" | "verifyRestore")
         ),
         _ => false,
     }
@@ -147,3 +153,6 @@ fn response(
         ),
     }
 }
+
+#[cfg(test)]
+mod cancellation;

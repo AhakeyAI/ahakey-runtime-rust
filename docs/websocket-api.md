@@ -119,6 +119,8 @@ Unix 上 discovery 父目录必须为私有目录（通常 `0700`），文件以
 | `device.scan` | `{}` | `DeviceScan` | 请求重新搜索；通过 `discovery.changed` 观察结果 |
 | `configuration.get` | `deviceId` | 配置文档 | 返回 Runtime 当前已知基线与显式读取状态 |
 | `configuration.read` | `deviceId` | 读取状态 | 受理完整设备读回任务，立即返回 |
+| `configuration.readComponent` | `deviceId`, `target` | 读取状态 | 受理指定组件读回任务 |
+| `configuration.cancelRead` | `deviceId`, `requestId` | `{cancelled}` | 取消匹配的读取并等待释放设备 |
 | `configuration.apply` | 操作 ID、设备、基线、范围、配置 | `operationId`, `status` | 操作已受理或返回同 ID 的已有状态 |
 | `configuration.patch` | 操作 ID、设备、基线、指定亮度/描述 | `operationId`, `status` | 只提交明确指定的字段，见 [字段级接口](configuration-patch-api.md) |
 | `keymap.apply` | 操作 ID、设备、基线、模式、键列表 | `operationId`, `status` | 操作已受理或返回同 ID 的已有状态 |
@@ -272,9 +274,21 @@ Runtime 以 [Fireware-harness `076382b`](https://github.com/AhakeyAI/AhaKey-X1-h
 
 受理要求设备 ready 且未被其他任务占用，否则返回 `DEVICE_NOT_READY` / `BUSY`。受理后原基线失效，`configuration` 为 null，`readback` 缺省，新的 `baseToken` 使旧写入失效。此时允许 `configuration.get` 查询 `read` 字段；设备写入、OLED 查询及连接控制仍互斥。`configuration.invalidated` / `configuration.changed` 提示客户端重新取得文档。
 
-新请求同时返回 `requestId`，用于关联本次读取。`read.status` 为 reading / completed / failed；`attempt` 为 0–3，`maxAttempts` 为 3。每次尝试包含设备读回和状态一致性检查；传输失败先断开，下次尝试重新连接。总共最多三次，每次最多 65 秒（包含必要的重新连接），间隔 300/600ms；不支持读回立即失败。成功时原子公布配置和新 token；失败时字段仍未知，`errorCode` 给出原因，用户可再次请求读取。
+新请求同时返回 `requestId`，用于关联本次读取。`read.status` 为 reading / completed / failed / cancelled；`attempt` 为 0–3，`maxAttempts` 为 3。每次尝试包含设备读回和状态一致性检查；传输失败先断开，下次尝试重新连接。总共最多三次，每次最多 65 秒（包含必要的重新连接），间隔 300/600ms；不支持读回立即失败。成功时原子公布配置和新 token；失败时字段仍未知，`errorCode` 给出原因，用户可再次请求读取。
 
-读取不占用持久化写入 Operation ID。退出 Studio 不取消任务；重新进入后用 `configuration.get` 查询当前读取。Runtime 重启不恢复读取状态，按正常连接流程重新建立设备基线。响应丢失后先查询 `configuration.get`，不要自动重发 `configuration.read`。读取成功只证明设备当前可观察值，不证明 Flash 保存或断电保留。MockX1 未实现硬件读回，因此返回 failed / UNSUPPORTED_CONFIGURATION；它的默认缓存不能充当硬件证据。
+读取不占用持久化写入 Operation ID。Studio 取消编辑或切换设备、页面时会请求取消自己发起的读取。单纯断开 WebSocket 连接不会取消任务，重新进入后可用 `configuration.get` 查询当前读取。Runtime 重启不恢复读取状态，按正常连接流程重新建立设备基线。响应丢失后先查询 `configuration.get`，不要自动重发 `configuration.read`。读取成功只证明设备当前可观察值，不证明 Flash 保存或断电保留。MockX1 未实现硬件读回，因此返回 failed / UNSUPPORTED_CONFIGURATION；它的默认缓存不能充当硬件证据。
+
+### configuration.cancelRead
+
+先检查 `runtime.hello` 返回的方法列表。支持此方法时，使用 `configuration.read` 或 `configuration.readComponent` 返回的 `requestId` 取消本次读取。
+
+```json
+{"deviceId":"x1-DEVICE_ID","requestId":"RECEIVED_REQUEST_ID"}
+```
+
+匹配活动读取后，Runtime 等待已发出的硬件命令完成或超时，再释放设备并返回 `{"cancelled":true}`。配置读取状态变为 `cancelled`，迟到的读数不会成为新基线。后续写入应使用当前有效的 `baseToken`。请求已结束或凭据不匹配时返回 `{"cancelled":false}`，不影响其他请求。
+
+`lever.get`、`oled.get` 和 `device.control` 的 `readLights`、`readStandby`、`readRestore` 可携带客户端为本次读取生成的唯一 UUID 字段 `readId`。取消时将这个 UUID 作为 `requestId`，被取消的调用返回 `READ_CANCELLED`。写入操作不接受 `readId`，也不能通过此方法取消。旧版 Runtime 未声明此方法时，省略 `readId` 并在客户端丢弃过期响应。
 
 ### configuration.readComponent
 

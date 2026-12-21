@@ -25,6 +25,7 @@ pub const METHODS: &[&str] = &[
     "configuration.get",
     "configuration.read",
     "configuration.readComponent",
+    "configuration.cancelRead",
     "configuration.apply",
     "configuration.patch",
     "brightness.edit",

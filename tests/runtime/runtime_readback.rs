@@ -15,7 +15,9 @@ use std::sync::{
 };
 use tokio::sync::Semaphore;
 
+#[derive(Clone)]
 struct ReadableDevice {
+    cooperative: bool,
     config: Arc<Mutex<Configuration>>,
     writes: Arc<AtomicUsize>,
     gate: Arc<Semaphore>,
@@ -24,6 +26,10 @@ struct ReadableDevice {
 }
 #[async_trait]
 impl Hardware for ReadableDevice {
+    fn set_read_cancellation(&mut self, _: Option<tokio::sync::watch::Receiver<bool>>) -> bool {
+        // A cooperative device finishes the current single exchange before returning.
+        self.cooperative
+    }
     fn configuration_commands(&self, config: &Configuration) -> Result<Vec<Vec<u8>>> {
         ahakey_runtime_rust::protocol::x1::configuration_commands(config)
     }
@@ -89,6 +95,7 @@ impl Hardware for ReadableDevice {
 impl ReadableDevice {
     fn new() -> Self {
         Self {
+            cooperative: false,
             config: Arc::new(Mutex::new(Configuration::mock_defaults())),
             writes: Arc::new(AtomicUsize::new(0)),
             gate: Arc::new(Semaphore::new(0)),
@@ -100,13 +107,7 @@ impl ReadableDevice {
         AhaKey {
             device_id: "readable-x1".into(),
             name: "Readback X1".into(),
-            hardware: Box::new(Self {
-                config: self.config.clone(),
-                writes: self.writes.clone(),
-                gate: self.gate.clone(),
-                reads: self.reads.clone(),
-                failures: self.failures.clone(),
-            }),
+            hardware: Box::new(self.clone()),
         }
     }
 }
@@ -358,5 +359,137 @@ async fn explicit_read_retries_at_most_three_and_keeps_failures_unknown() {
     assert_eq!(unsupported.read.as_ref().unwrap().status, "failed");
     assert_eq!(unsupported.read.unwrap().attempt, 1);
     assert_eq!(device.writes.load(Ordering::SeqCst), 0);
+    runtime.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancellation_drains_the_inflight_reply_without_publishing_it() {
+    use tokio::time::{Duration, timeout};
+    let directory = tempfile::tempdir().unwrap();
+    let mut device = ReadableDevice::new();
+    device.cooperative = true;
+    device.gate.add_permits(1);
+    let runtime = Runtime::open(directory.path().join("state.json"))
+        .await
+        .unwrap();
+    runtime
+        .register(device.clone_device(), None, false)
+        .await
+        .unwrap();
+    state(&runtime, "ready").await;
+    let id = "readable-x1";
+    device.gate.forget_permits(1);
+    let request = runtime.read_configuration(id).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    let before = runtime.configuration(id).await.unwrap();
+    assert_eq!(before.read.unwrap().attempt, 1);
+    let cancel = runtime.cancel_read(id, &request.request_id);
+    tokio::pin!(cancel);
+    assert!(
+        timeout(Duration::from_millis(5), &mut cancel)
+            .await
+            .is_err()
+    );
+    assert_eq!(runtime.read_configuration(id).await.unwrap_err().0, "BUSY");
+    device.gate.add_permits(1);
+    assert!(
+        timeout(Duration::from_secs(1), cancel)
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    let after = runtime.configuration(id).await.unwrap();
+    assert_eq!(after.read.unwrap().status, "cancelled");
+    assert_eq!(after.base_token, before.base_token);
+    assert!(after.readback.is_none() && after.configuration.is_none());
+    assert_eq!(device.reads.load(Ordering::SeqCst), 2);
+    let next = runtime.read_configuration(id).await.unwrap();
+    assert_eq!(
+        wait_read(&runtime, id, &next.request_id)
+            .await
+            .read
+            .unwrap()
+            .status,
+        "completed"
+    );
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancellation_releases_a_blocked_read_for_the_next_write() {
+    let directory = tempfile::tempdir().unwrap();
+    let device = ReadableDevice::new();
+    device.gate.add_permits(1);
+    let runtime = Runtime::open(directory.path().join("state.json"))
+        .await
+        .unwrap();
+    runtime
+        .register(device.clone_device(), None, false)
+        .await
+        .unwrap();
+    state(&runtime, "ready").await;
+    device.gate.forget_permits(1);
+    let id = "readable-x1";
+    runtime
+        .configure_hooks(ahakey_runtime_rust::hooks::Preferences {
+            enabled: true,
+            device_id: Some(id.into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut previous = "stale".to_string();
+    for component in [false, true] {
+        let accepted = if component {
+            runtime
+                .read_component(
+                    id,
+                    ahakey_runtime_rust::configuration::ReadTarget::Brightness {},
+                )
+                .await
+                .unwrap()
+        } else {
+            runtime.read_configuration(id).await.unwrap()
+        };
+        tokio::task::yield_now().await;
+        assert!(!runtime.cancel_read(id, &previous).await.unwrap());
+        let cancelled = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            runtime.cancel_read(id, &accepted.request_id),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(cancelled);
+        let document = runtime.configuration(id).await.unwrap();
+        assert_eq!(document.read.unwrap().status, "cancelled");
+        assert_eq!(runtime.hooks().await["preferences"]["enabled"], true);
+        previous = accepted.request_id;
+    }
+    let document = runtime.configuration(id).await.unwrap();
+    runtime
+        .apply_keymap(KeymapApply {
+            voice: None,
+            operation_id: "write-after-cancel".into(),
+            device_id: id.into(),
+            base_token: document.base_token,
+            mode: 0,
+            keys: vec![KeyBinding {
+                description: None,
+                baseline: None,
+                index: 0,
+                action: Action::Disabled {},
+            }],
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while device.writes.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    device.gate.add_permits(1);
     runtime.shutdown().await;
 }

@@ -10,6 +10,13 @@ use uuid::Uuid;
 
 impl Runtime {
     pub async fn oled_state(&self, id: &str) -> Result<crate::oled::State> {
+        self.oled_state_with_id(id, None).await
+    }
+    pub(crate) async fn oled_state_with_id(
+        &self,
+        id: &str,
+        read_id: Option<String>,
+    ) -> Result<crate::oled::State> {
         let (send, receive) = oneshot::channel();
         {
             let mut state = self.state.lock().await;
@@ -27,6 +34,7 @@ impl Runtime {
                 .sender
                 .try_send(Job::ReadOled(send))
                 .map_err(|_| Error("BUSY"))?;
+            entry.active_read = read_id.map(super::readback::ActiveRead::new);
             entry.busy = true;
         }
         receive.await.map_err(|_| Error("DEVICE_DISCONNECTED"))?

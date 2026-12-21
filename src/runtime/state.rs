@@ -55,6 +55,7 @@ pub(super) struct Entry {
     pub(super) document: ConfigurationDocument,
     pub(super) sender: mpsc::Sender<Job>,
     pub(super) busy: bool,
+    pub(super) active_read: Option<super::readback::ActiveRead>,
     pub(super) desired_connected: bool,
     pub(super) pending_ide: Option<u8>,
     pub(super) lighting_supported: bool,
@@ -113,6 +114,10 @@ impl State {
             let view = json!(self.hooks);
             self.emit("hooks.changed", view);
         }
+        self.invalidate_configuration(id);
+    }
+    /// Read-only observation loses the cached baseline, not the keyboard or its live hooks.
+    pub(super) fn invalidate_configuration(&mut self, id: &str) {
         if let Some(entry) = self.devices.get_mut(id) {
             if entry
                 .document
