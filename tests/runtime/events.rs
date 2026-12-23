@@ -61,7 +61,7 @@ async fn hardware_notifications_reach_websocket_without_waiting_for_status_poll(
     sender
         .send(Ok(HardwareState {
             work_mode: 3,
-            light_mode: 0,
+            light_mode: 6,
             battery: Some(82),
             lever_position: Some(1),
             brightness: Some(35),
@@ -73,6 +73,8 @@ async fn hardware_notifications_reach_websocket_without_waiting_for_status_poll(
         .expect("mode notification must reach Studio without waiting for a poll");
     assert_eq!(event["params"]["type"], "device.changed");
     assert_eq!(event["params"]["data"]["workMode"], 3);
+    assert_eq!(event["params"]["data"]["lightMode"], 6);
+    assert!(event["params"]["data"]["presentationSlots"].is_null());
     tokio::time::sleep(Duration::from_millis(320)).await;
     assert!(
         (2..=5).contains(&refreshes.load(Ordering::SeqCst)),
@@ -87,6 +89,7 @@ async fn hardware_notifications_reach_websocket_without_waiting_for_status_poll(
             let event = client.receive().await;
             if event["params"]["type"] == "device.changed" {
                 assert_eq!(event["params"]["data"]["connectionState"], "disconnected");
+                assert!(event["params"]["data"]["lightMode"].is_null());
                 break;
             }
         }

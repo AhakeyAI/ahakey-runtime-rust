@@ -86,6 +86,18 @@ impl Runtime {
         state.reconcile_voice_route();
         Ok(())
     }
+    /// Mirror only acknowledged frames, in physical slot order. A single-task
+    /// connection has no slots even when several tool sessions are active.
+    pub(super) async fn publish_presentation(&self, id: &str, slots: Option<[u8; 4]>) {
+        let mut state = self.state.lock().await;
+        let device = &mut state.devices.get_mut(id).unwrap().device;
+        if device.connection_state == "ready" && device.presentation_slots != slots {
+            device.presentation_slots = slots;
+            let updated = json!(device);
+            state.emit("device.changed", updated);
+        }
+    }
+
     pub(super) async fn publish_hardware(
         &self,
         id: &str,
@@ -105,6 +117,7 @@ impl Runtime {
         entry.device.manual_connection_required = None;
         entry.device.battery_percent = hardware.battery;
         entry.device.work_mode = Some(hardware.work_mode);
+        entry.device.light_mode = (hardware.light_mode <= 16).then_some(hardware.light_mode);
         entry.device.lever_position = hardware.lever_position;
         entry.device.lever = information
             .as_ref()

@@ -75,6 +75,7 @@ impl Runtime {
                         let mut state = self.state.lock().await;
                         let entry = &state.devices[&id];
                         if state.stopping || entry.busy || !entry.desired_connected { continue; }
+                        let multi = entry.device.presentation_slots.is_some();
                         let enabled=state.hooks.preferences.enabled && state.hooks.preferences.device_id.as_deref()==Some(&id);
                         let pending=state.devices.get_mut(&id).unwrap().pending_ide.take().filter(|_|enabled);
                         let slots=pending.map(|_|state.hooks.presentation_slots());
@@ -83,11 +84,16 @@ impl Runtime {
                         previous_focus=focus;
                         (pending.is_some() || changed).then(||{
                             let slots=if enabled{slots.unwrap_or_else(||state.hooks.presentation_slots())}else{[0;4]};
-                            (pending,slots,focus)
+                            (pending, slots, focus, multi)
                         })
                     };
-                    if let Some((light,slots,focus))=light{
-                        let _=tokio::time::timeout(Duration::from_secs(2),hardware.show_ide_state(light,slots,focus)).await;
+                    if let Some((light, slots, focus, multi)) = light {
+                        let result = tokio::time::timeout(
+                            Duration::from_secs(2), hardware.show_ide_state(light, slots, focus)
+                        ).await;
+                        if multi && matches!(result, Ok(Ok(()))) {
+                            self.publish_presentation(&id, Some(slots)).await;
+                        }
                     }
                     // This worker owns the transport, so an arriving user job
                     // queues behind the query. Do not clear that job's busy flag.
@@ -215,14 +221,18 @@ impl Runtime {
                                 ))
                             }
                             Control::StopPreview {} => preview = None,
-                            Control::Presentation { multi: true } => {
-                                let mut state = self.state.lock().await;
-                                state
-                                    .devices
-                                    .get_mut(&id)
-                                    .unwrap()
-                                    .pending_ide
-                                    .get_or_insert(8);
+                            Control::Presentation { multi } => {
+                                self.publish_presentation(&id, multi.then_some([0; 4]))
+                                    .await;
+                                if multi {
+                                    let mut state = self.state.lock().await;
+                                    state
+                                        .devices
+                                        .get_mut(&id)
+                                        .unwrap()
+                                        .pending_ide
+                                        .get_or_insert(8);
+                                }
                             }
                             _ => {}
                         }

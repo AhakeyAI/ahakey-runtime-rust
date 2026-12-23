@@ -583,6 +583,8 @@ Runtime 使用同一 journal 重启后，带配置事务 checkpoint 的未完成
 | `name` | 设备显示名称 |
 | `connectionState` | 当前为 `disconnected`, `connecting`, `ready` |
 | `batteryPercent` | `0..100` 整数或 `null` |
+| `lightMode` | 可选，当前键盘上报的灯效编号 0–16 |
+| `presentationSlots` | 可选。多任务模式下，按物理位置列出最近收到应答的四个任务状态。0 为空，1 为工作中，2 为等待，3 为完成。切回单任务或断开连接后省略。 |
 | `workMode` | `0..3` 整数或 `null`；UI 如显示模式 1–4，应加 1 |
 | `lever` | `automatic`, `manual` 或 `null` |
 
