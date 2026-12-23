@@ -67,7 +67,8 @@ final class SpeechHelper {
                 emit("error", ["sessionId": id, "code": "VOICE_PERMISSION_REQUIRED"]); return
             }
             sessions.start(id: id, capture: AdaptiveNativeSpeechCaptureSession(localeIdentifier: locale,
-                onDeviceOnly: value["onDeviceOnly"] as? Bool ?? false), holdToRecord: value["gesture"] as? String == "longPress")
+                onDeviceOnly: value["onDeviceOnly"] as? Bool ?? false), holdToRecord: value["gesture"] as? String == "longPress",
+                preparePaste: value["autoInsert"] as? Bool == true)
         case "stop": sessions.stop(id: id)
         case "cancel": sessions.cancel(id: id)
         case "copy": sessions.copyResult(id: id)
@@ -108,6 +109,11 @@ final class SpeechHelper {
             return "insertFailed"
         }
         let changeCount = pasteboard.changeCount
+        // Taking a pasteboard snapshot can invoke lazy data providers.
+        guard target.isStillFocused() else {
+            if pasteboard.changeCount == changeCount { restoreClipboard() }
+            return "targetChanged"
+        }
         down.flags = .maskCommand; up.flags = .maskCommand
         down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
         // Posting the event is observable; acceptance by another app is not.

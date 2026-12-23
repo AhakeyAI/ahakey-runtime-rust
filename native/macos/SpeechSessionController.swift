@@ -32,6 +32,7 @@ final class SpeechSessionController {
     }
     private var sessions: [String: Recording] = [:]
     private(set) var currentID: String?
+    private var pastePreparation: ElectronPastePreparation?
     private let emit: (String, String, [String: Any]) -> Void
     private let show: (VoiceStatusHUDState, TimeInterval?, (() -> Bool)?) -> Void
     private let hide: () -> Void
@@ -49,12 +50,15 @@ final class SpeechSessionController {
         self.target = target; self.paste = paste; self.copy = copy
     }
 
-    func start(id: String, capture: NativeSpeechCapturing, holdToRecord: Bool = false) {
+    func start(id: String, capture: NativeSpeechCapturing, holdToRecord: Bool = false,
+               preparePaste: Bool = false) {
         guard sessions[id] == nil else { return }
         if let currentID, let old = sessions[currentID] {
             if !old.finishing && !old.closed { cancel(id: currentID) }
             if old.closed { sessions.removeValue(forKey: currentID) }
         }
+        pastePreparation?.finish()
+        pastePreparation = preparePaste ? VoicePasteTarget.prepareForRecording() : nil
         let recording = Recording(id: id, capture: capture, holdToRecord: holdToRecord)
         sessions[id] = recording; currentID = id
         emit("starting", id, [:])
@@ -93,7 +97,7 @@ final class SpeechSessionController {
         guard let recording = sessions[id], !recording.closed, !recording.finishing else { return }
         if recording.starting { cancel(id: id); return }
         recording.finishing = true
-        recording.target = currentID == id ? target() : nil
+        captureTarget(recording)
         recording.deadline?.cancel()
         emit("finalizing", id, [:])
         if currentID == id { show(.recognizing.showingTranscript(recording.accumulator.transcript), nil, nil) }
@@ -127,17 +131,26 @@ final class SpeechSessionController {
         }
     }
 
+    private func captureTarget(_ recording: Recording) {
+        guard currentID == recording.id else { return }
+        recording.target = target()
+        if recording.target != nil { pastePreparation?.captured() }
+        else { pastePreparation?.finish() }
+    }
+
     private func complete(_ recording: Recording) {
         guard !recording.closed else { return }
-        if !recording.finishing && currentID == recording.id { recording.target = target() }
+        if !recording.finishing { captureTarget(recording) }
         close(recording)
         var result = recording.accumulator.finalization
         if recording.requiresReview, case .ready(let text) = result { result = .review(previous: text, latest: text) }
         switch result {
         case .empty:
+            if currentID == recording.id { pastePreparation?.finish() }
             emit("error", recording.id, ["code": "VOICE_NO_SPEECH"])
             if currentID == recording.id { show(.empty, 3, nil) }
         case .review(let previous, let latest):
+            if currentID == recording.id { pastePreparation?.finish() }
             recording.requiresReview = true; recording.result = latest
             emit("final", recording.id, ["text": latest, "previousText": previous, "requiresReview": true])
             if currentID == recording.id {
@@ -156,6 +169,7 @@ final class SpeechSessionController {
         recording.capture.cancel()
     }
     private func fail(_ recording: Recording, code: String) {
+        if currentID == recording.id { pastePreparation?.finish() }
         close(recording)
         emit("error", recording.id, ["code": code])
         if currentID == recording.id {
@@ -165,9 +179,10 @@ final class SpeechSessionController {
     func cancel(id: String) {
         guard let recording = sessions.removeValue(forKey: id) else { return }
         close(recording); emit("cancelled", id, [:])
-        if currentID == id { currentID = nil; hide() }
+        if currentID == id { pastePreparation?.finish(); currentID = nil; hide() }
     }
     func shutdown() {
+        pastePreparation?.finish()
         for recording in sessions.values { close(recording) }
         sessions.removeAll(); currentID = nil; hide()
     }
@@ -175,6 +190,7 @@ final class SpeechSessionController {
         guard currentID == id, let recording = sessions[id], recording.closed,
               !recording.result.isEmpty, !recording.requiresReview, !recording.outputAttempted else { return }
         recording.outputAttempted = true
+        defer { pastePreparation?.finish() }
         let result: String
         if let target = recording.target, target.isStillFocused() {
             result = paste(recording.result, target)
@@ -187,7 +203,7 @@ final class SpeechSessionController {
         guard currentID == id, let recording = sessions[id], recording.closed,
               !recording.result.isEmpty, !recording.requiresReview, !recording.processing else { return false }
         let copied = copy(recording.result)
-        if copied { recording.outputAttempted = true }
+        if copied { recording.outputAttempted = true; pastePreparation?.finish() }
         emit("output", id, ["result": copied ? "copied" : "copyFailed"])
         return copied
     }

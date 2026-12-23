@@ -214,7 +214,8 @@ impl Controller {
         let id = Uuid::new_v4().to_string();
         self.send(
             json!({"command":"start", "sessionId":id, "locale":self.view.preferences.locale,
-            "onDeviceOnly":self.view.preferences.on_device_only, "gesture":gesture}),
+            "onDeviceOnly":self.view.preferences.on_device_only, "gesture":gesture,
+            "autoInsert": gesture.is_some() && self.view.preferences.auto_insert}),
         )?;
         if matches!(self.view.status.as_str(), "finalizing" | "processing")
             && let Some(previous) = self.view.session_id.as_ref()
@@ -653,6 +654,18 @@ mod tests {
         assert_eq!(c.view.deferred_transcripts.len(), 1);
     }
     #[test]
+    fn only_automatic_hardware_recordings_prepare_the_paste_target() {
+        let (mut c, mut rx) = controller();
+        c.view.preferences.auto_insert = true;
+        c.start().unwrap();
+        assert_eq!(rx.try_recv().unwrap()["autoInsert"], false);
+        c.cancel().unwrap();
+        rx.try_recv().unwrap();
+        c.key(&key("hid-1", true));
+        assert_eq!(rx.try_recv().unwrap()["autoInsert"], true);
+    }
+
+    #[test]
     fn hold_records_only_selected_source_and_finishes_on_release() {
         let (mut c, mut rx) = controller();
         assert!(!c.key(&key("other", true)));
@@ -660,6 +673,7 @@ mod tests {
         c.key(&key("hid-1", true));
         let start = rx.try_recv().unwrap();
         assert_eq!(start["command"], "start");
+        assert_eq!(start["autoInsert"], false);
         c.key(&key("hid-1", false));
         assert_eq!(rx.try_recv().unwrap()["command"], "stop");
         c.native_event(json!({"type":"final", "sessionId":start["sessionId"], "text":"你好"}));
