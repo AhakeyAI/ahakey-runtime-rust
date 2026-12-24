@@ -1,4 +1,6 @@
 //! Continuous discovery is independent of each device's serialized connection worker.
+#[cfg(windows)]
+use crate::platform::ble_discovery::{connected, scan_filter};
 use crate::{
     ahakey::{device::AhaKey, x1::ModelX1},
     configuration::Configuration,
@@ -6,11 +8,13 @@ use crate::{
     runtime::Runtime,
 };
 use btleplug::{
-    api::{
-        Central, Manager as _, Peripheral as _, RetrievePeripheralsOptions, ScanFilter,
-        bleuuid::uuid_from_u16,
-    },
+    api::{Central, Manager as _, Peripheral as _},
     platform::{Adapter, Manager},
+};
+#[cfg(not(windows))]
+use btleplug::{
+    api::{RetrievePeripheralsOptions, ScanFilter, bleuuid::uuid_from_u16},
+    platform::Peripheral,
 };
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
@@ -121,6 +125,31 @@ async fn run<S: Scanner>(
     }
 }
 
+#[cfg(not(windows))]
+fn scan_filter() -> ScanFilter {
+    ScanFilter {
+        services: vec![uuid_from_u16(0x7340)],
+    }
+}
+
+#[cfg(not(windows))]
+async fn connected(adapter: &Adapter) -> btleplug::Result<Vec<(Peripheral, Option<String>)>> {
+    let devices = adapter
+        .retrieve_peripherals(RetrievePeripheralsOptions {
+            identifiers: None,
+            services: Some(vec![uuid_from_u16(0x7340)]),
+        })
+        .await?;
+    Ok(devices.into_iter().map(|p| (p, None)).collect())
+}
+
+fn keyboard_name(advertised: Option<String>, system: Option<String>) -> Option<String> {
+    system
+        .into_iter()
+        .chain(advertised)
+        .find(|name| crate::ahakey::x1::is_keyboard_name(name))
+}
+
 #[async_trait::async_trait]
 impl Scanner for BluetoothScanner {
     async fn scan(&mut self, runtime: &Runtime) -> Result<Vec<AhaKey>> {
@@ -143,12 +172,7 @@ impl Scanner for BluetoothScanner {
         let mut candidates = Vec::new();
         let mut scanning = false;
         for adapter in adapters {
-            scanning |= adapter
-                .start_scan(ScanFilter {
-                    services: vec![uuid_from_u16(0x7340)],
-                })
-                .await
-                .is_ok();
+            scanning |= adapter.start_scan(scan_filter()).await.is_ok();
         }
         if scanning {
             tokio::time::sleep(Duration::from_secs(3)).await;
@@ -156,22 +180,25 @@ impl Scanner for BluetoothScanner {
         // Align the connected service snapshot with the OS pairing snapshot after the scan window.
         let mut complete = true;
         for adapter in adapters {
-            if let Ok(devices) = adapter
-                .retrieve_peripherals(RetrievePeripheralsOptions {
-                    identifiers: None,
-                    services: Some(vec![uuid_from_u16(0x7340)]),
-                })
-                .await
-            {
-                candidates.extend(devices.into_iter().map(|p| (p, adapter.clone())));
-            } else {
-                complete = false;
+            match connected(adapter).await {
+                Ok(devices) => candidates.extend(
+                    devices
+                        .into_iter()
+                        .map(|(p, name)| (p, adapter.clone(), name)),
+                ),
+                Err(error) => {
+                    complete = false;
+                    crate::debug::event(
+                        "ble.connectedQueryFailed",
+                        || serde_json::json!({"error": error.to_string()}),
+                    );
+                }
             }
         }
         let system_count = candidates.len();
         for adapter in adapters {
             if let Ok(devices) = adapter.peripherals().await {
-                candidates.extend(devices.into_iter().map(|p| (p, adapter.clone())));
+                candidates.extend(devices.into_iter().map(|p| (p, adapter.clone(), None)));
             }
         }
         if !scanning && candidates.is_empty() {
@@ -180,25 +207,26 @@ impl Scanner for BluetoothScanner {
         let mut found = Vec::new();
         let mut seen = HashSet::new();
         let mut connected = Vec::new();
-        for (index, (peripheral, adapter)) in candidates.into_iter().enumerate() {
+        for (index, (peripheral, adapter, system_name)) in candidates.into_iter().enumerate() {
             let id = format!("x1-{}", peripheral.id());
             if !seen.insert(id.clone()) {
                 continue;
             }
-            let Ok(Some(properties)) = peripheral.properties().await else {
-                if index < system_count {
-                    complete = false;
-                }
-                continue;
-            };
-            let name = properties.local_name.unwrap_or_default();
-            if index < system_count && name.is_empty() {
+            let advertised = peripheral
+                .properties()
+                .await
+                .ok()
+                .flatten()
+                .and_then(|p| p.local_name);
+            if index < system_count
+                && system_name.is_none()
+                && advertised.as_deref().is_none_or(str::is_empty)
+            {
                 complete = false;
             }
-            let lower = name.to_lowercase();
-            if !lower.starts_with("ahakey") && !lower.starts_with("vibe code") {
+            let Some(name) = keyboard_name(advertised, system_name) else {
                 continue;
-            }
+            };
             if index < system_count {
                 connected.push((id.clone(), name.clone()));
             }
@@ -208,6 +236,14 @@ impl Scanner for BluetoothScanner {
                 hardware: Box::new(ModelX1::new(peripheral, adapter)),
             });
         }
+        crate::debug::event("ble.scanResults", || {
+            serde_json::json!({
+                "scanStarted": scanning,
+                "systemQueryComplete": complete,
+                "systemKeyboards": connected.len(),
+                "keyboards": found.len(),
+            })
+        });
         runtime
             .pairing
             .scan(complete.then_some(connected.as_slice()), &found);
@@ -216,6 +252,10 @@ impl Scanner for BluetoothScanner {
     async fn stop_scan(&mut self) {
         for adapter in self.adapters.as_deref().unwrap_or_default() {
             let _ = adapter.stop_scan().await;
+            // WinRT's unfiltered watcher caches every nearby address. Workers
+            // own their peripheral handles independently of this lookup table.
+            #[cfg(windows)]
+            let _ = adapter.clear_peripherals().await;
         }
     }
 }

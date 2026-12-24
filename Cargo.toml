@@ -27,7 +27,14 @@ libc = "0.2"
 clipboard-win = "5.5.0"
 cpal = "0.18.2"
 whisper-rs = "0.16.0"
-windows = { version = "0.62.2", features = ["Win32_System_Com", "Win32_UI_Accessibility"] }
+windows = { version = "0.62.2", features = [
+    "Devices_Bluetooth",
+    "Devices_Enumeration",
+    "Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Accessibility",
+] }
+windows-collections = "0.3.2"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",

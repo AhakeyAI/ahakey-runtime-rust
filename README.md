@@ -23,7 +23,7 @@
 
 | 模块 | 已实现范围 |
 | --- | --- |
-| 发现 | 查询系统已连接外设，加按服务过滤的主动扫描；首期选定一台 X1 |
+| 发现 | 合并系统已连接外设和主动扫描结果，按平台外设 ID 去重 |
 | 硬件 | GATT 连接、模式/状态及断线事件推送、串行命令/ACK、超时后重建会话及重连 |
 | 配置 | 四种模式、快捷键/宏/禁用、ASCII 描述、九种状态灯效映射、全局亮度 |
 | IPC | loopback WebSocket、私有 discovery/token、认证、一致快照订阅、有界连接和事件 |
@@ -70,6 +70,8 @@ cargo run --locked
 ```
 
 开启蓝牙，允许承载进程的终端访问蓝牙。日志会打印稳定设备 ID：`x1-<平台外设 ID>`。可以通过 `--device-id` 固定选择；未发现设备时后台重试，IPC 仍可连接。
+
+Windows 上可先在系统蓝牙设置中连接键盘，再启动 Studio。即使键盘已停止广播，Runtime 也会从 Windows 的已连接蓝牙设备列表读取名称和地址。主动搜索按 AhaKey 或 Vibe Code 名称识别候选设备，连接后核对配置服务 `7340`、写入特征 `7343` 和通知特征 `7344`。排查时可在 `--debug` 输出中查看 `ble.scanResults` 的系统识别数和去重后的键盘总数。
 
 Runtime 以远端 [Fireware-harness `076382b`](https://github.com/AhakeyAI/AhaKey-X1-hardware-source/tree/076382b2214289ac7bc1735d669d7de78730c4da) 为固件基准。通过 `0x9F` catalog 识别设备，使用 `0x87` 读取按键动作与描述、`0x88` 读取亮度和灯效。首次连接、重连和进程重启后自动读取，单轮采集完成后通过 `configuration.get.readback` 提供。
 
@@ -118,7 +120,7 @@ python3 scripts/check-studio-client.py --studio '../AhaKey Studio'
 | --- | --- |
 | `src/main.rs` / `app/` | 启动入口、参数解析、信号与退出 |
 | `src/platform/macos/` | CoreBluetooth 连接与配对、终端身份、启动 `native/macos/` 的输入和语音助手 |
-| `src/platform/windows/` | Windows 运行目录、Hook 路径、Raw Input 语音键监听、WASAPI 录音和 Whisper 本地转写 |
+| `src/platform/windows/` | Windows 蓝牙设备发现、运行目录、Hook 路径、Raw Input 语音键监听、WASAPI 录音和 Whisper 本地转写 |
 | `src/platform/portable.rs` | Windows 等平台复用的标准蓝牙连接逻辑及无终端追踪时的行为 |
 | `src/ipc/` / `wire.rs` | WebSocket 收发、认证、订阅、RPC 分发与对外数据 |
 | `src/configuration/` | 配置、动作、读回和独立改键模型 |

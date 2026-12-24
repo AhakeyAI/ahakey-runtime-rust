@@ -12,6 +12,35 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+#[test]
+fn windows_connected_keyboard_without_advertisement() {
+    assert_eq!(
+        keyboard_name(None, Some("AhaKey 12AB".into())).as_deref(),
+        Some("AhaKey 12AB"),
+    );
+    assert!(keyboard_name(None, Some("Other Keyboard".into())).is_none());
+    assert_eq!(
+        keyboard_name(Some("AhaKey".into()), Some("AhaKey 12AB".into())).as_deref(),
+        Some("AhaKey 12AB"),
+    );
+    assert!(keyboard_name(None, None).is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_scan_accepts_x1_firmware_packets() {
+    use btleplug::api::bleuuid::uuid_from_u16;
+    // X1 advertises its name separately from the HID and battery scan response.
+    let filter = scan_filter();
+    for packet in [vec![], vec![uuid_from_u16(0x1812), uuid_from_u16(0x180f)]] {
+        assert!(filter.services.is_empty() || packet.iter().any(|u| filter.services.contains(u)));
+    }
+    assert_eq!(
+        keyboard_name(Some("Vibe Code X1".into()), None).as_deref(),
+        Some("Vibe Code X1")
+    );
+}
+
 #[derive(Clone, Default)]
 struct Counts {
     connections: usize,

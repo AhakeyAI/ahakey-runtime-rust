@@ -1,5 +1,6 @@
 //! Windows preview uses the native btleplug backend. Studio owns the Runtime stdin pipe.
 mod audio;
+pub(crate) mod ble_discovery;
 mod input;
 mod model;
 mod paste;

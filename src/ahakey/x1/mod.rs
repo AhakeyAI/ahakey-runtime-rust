@@ -18,6 +18,11 @@ use btleplug::{
     platform::{Adapter, Peripheral},
 };
 use notifications::Notifications;
+pub(crate) fn is_keyboard_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.starts_with("ahakey") || lower.starts_with("vibe code")
+}
+
 /// X1 alone owns its GATT session and the notification stream used to confirm commands.
 pub struct ModelX1 {
     // Peripheral uses a weak adapter reference on macOS. Keep its owner alive.

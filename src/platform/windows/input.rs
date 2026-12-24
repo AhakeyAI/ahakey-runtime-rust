@@ -112,8 +112,7 @@ fn identify(handle: HANDLE) -> Option<InputDevice> {
     if product.is_empty() {
         product = "AhaKey".into();
     }
-    let lower = product.to_ascii_lowercase();
-    if !lower.starts_with("ahakey") && !lower.starts_with("vibe code") {
+    if !crate::ahakey::x1::is_keyboard_name(&product) {
         return None;
     }
     let digest = format!("{:x}", Sha256::digest(key));
