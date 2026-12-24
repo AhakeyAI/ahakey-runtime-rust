@@ -154,7 +154,7 @@ mod tests {
     use crate::ahakey::x1::commands::frame;
 
     #[test]
-    fn native_e25e23f_matcher_vectors() {
+    fn response_vectors_require_typed_matches_or_terminal_replies() {
         // DeviceResponseMatcherTests.swift: picture selector, ordinary key,
         // standby read versus write ACK, and the legacy catalog probe.
         let cases = [
@@ -181,13 +181,9 @@ mod tests {
         for (request, reply, expected) in cases {
             assert_eq!(matches(&request, &reply), expected);
         }
-    }
-}
 
-#[test]
-fn legacy_voice_query_matches_typed_state_or_terminal_unsupported_ack() {
-    use crate::ahakey::x1::commands::frame;
-    assert!(matches(&frame(0x96, &[]), &frame(0x96, &[0, 2])));
-    assert!(matches(&frame(0x96, &[]), &frame(0x96, &[0])));
-    assert!(!matches(&frame(0x96, &[3]), &frame(0x96, &[0, 2])));
+        assert!(matches(&frame(0x96, &[]), &frame(0x96, &[0, 2])));
+        assert!(matches(&frame(0x96, &[]), &frame(0x96, &[0])));
+        assert!(!matches(&frame(0x96, &[3]), &frame(0x96, &[0, 2])));
+    }
 }

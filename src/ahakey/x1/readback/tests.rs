@@ -180,68 +180,67 @@ impl Hardware for Device {
 }
 
 #[tokio::test]
-async fn production_c_capture_restores_descriptions_and_a_complete_configuration() {
-    let mut device = Device::new();
-    let observed = read(&mut device).await.unwrap().unwrap();
-    assert_eq!(device.round, 1, "collect each field once");
-    assert_eq!(device.queries, 54, "one catalog plus 53 field queries");
-    assert_eq!(observed.device.brightness_percent, Some(35));
-    assert!(observed.device.task_light_mode.is_none());
-    for mode in &observed.modes {
-        for (index, key) in mode.keys.iter().enumerate() {
-            assert_eq!(
-                key.action,
-                Some(Action::Shortcut {
-                    modifiers: vec![],
-                    key_code: 7 + mode.mode * 4 + index as u8
-                })
-            );
-            assert_eq!(key.description, Some(format!("M{}K{}", mode.mode, index)));
-            assert_eq!(key.raw_binding.len(), 100);
-        }
-        for (index, light) in mode.lights.iter().enumerate() {
-            assert_eq!(light.effect, EFFECTS[(mode.mode as usize + index) % 17]);
-        }
-    }
-    assert!(observed.complete_configuration().is_some());
-    for name in [
-        "empty",
-        "macro",
-        "chord",
-        "nonAscii",
-        "maximum",
-        "tooLarge",
-        "unsupportedType",
-    ] {
-        let decoded = key(&case(name), 0, 0).unwrap();
-        match name {
-            "empty" => {
-                assert_eq!(decoded.action, Some(Action::Disabled {}));
-                assert_eq!(decoded.description.as_deref(), Some(""));
-            }
-            "macro" => assert!(matches!(decoded.action, Some(Action::Macro { .. }))),
-            "nonAscii" => {
-                assert!(decoded.description.is_none());
-                assert_eq!(decoded.raw_description, Some(vec![255]));
-            }
-            "tooLarge" | "unsupportedType" => {
-                assert!(decoded.action.is_none());
-                assert!(decoded.raw_binding.is_empty());
+async fn catalog_identity_legacy_fields_and_fragmented_capture() {
+    {
+        let mut device = Device::new();
+        let observed = read(&mut device).await.unwrap().unwrap();
+        assert_eq!(device.round, 1, "collect each field once");
+        assert_eq!(device.queries, 54, "one catalog plus 53 field queries");
+        assert_eq!(observed.device.brightness_percent, Some(35));
+        assert!(observed.device.task_light_mode.is_none());
+        for mode in &observed.modes {
+            for (index, key) in mode.keys.iter().enumerate() {
                 assert_eq!(
-                    decoded.read_status,
-                    Some(if name == "tooLarge" { 3 } else { 2 })
+                    key.action,
+                    Some(Action::Shortcut {
+                        modifiers: vec![],
+                        key_code: 7 + mode.mode * 4 + index as u8
+                    })
                 );
+                assert_eq!(key.description, Some(format!("M{}K{}", mode.mode, index)));
+                assert_eq!(key.raw_binding.len(), 100);
             }
-            _ => {
-                assert!(decoded.action.is_none());
-                assert_eq!(decoded.raw_binding.len(), 100);
+            for (index, light) in mode.lights.iter().enumerate() {
+                assert_eq!(light.effect, EFFECTS[(mode.mode as usize + index) % 17]);
+            }
+        }
+        assert!(observed.complete_configuration().is_some());
+        for name in [
+            "empty",
+            "macro",
+            "chord",
+            "nonAscii",
+            "maximum",
+            "tooLarge",
+            "unsupportedType",
+        ] {
+            let decoded = key(&case(name), 0, 0).unwrap();
+            match name {
+                "empty" => {
+                    assert_eq!(decoded.action, Some(Action::Disabled {}));
+                    assert_eq!(decoded.description.as_deref(), Some(""));
+                }
+                "macro" => assert!(matches!(decoded.action, Some(Action::Macro { .. }))),
+                "nonAscii" => {
+                    assert!(decoded.description.is_none());
+                    assert_eq!(decoded.raw_description, Some(vec![255]));
+                }
+                "tooLarge" | "unsupportedType" => {
+                    assert!(decoded.action.is_none());
+                    assert!(decoded.raw_binding.is_empty());
+                    assert_eq!(
+                        decoded.read_status,
+                        Some(if name == "tooLarge" { 3 } else { 2 })
+                    );
+                }
+                _ => {
+                    assert!(decoded.action.is_none());
+                    assert_eq!(decoded.raw_binding.len(), 100);
+                }
             }
         }
     }
-}
 
-#[tokio::test]
-async fn catalog_versions_do_not_gate_structured_readback() {
     for identity in [
         frame(0x9f, b"\0x1-c582-hw2-p1-1.0.1-r001"),
         frame(0x9f, b"\0future-x1-firmware"),
@@ -259,33 +258,29 @@ async fn catalog_versions_do_not_gate_structured_readback() {
         );
         assert_eq!(device.queries, 54);
     }
-}
 
-#[tokio::test]
-async fn hw2_capture_restores_all_fields_with_fragmented_replies() {
-    let mut device = Device::from_capture(&hw2_fixture());
-    device.fragment_size = Some(20);
-    let observed = read(&mut device).await.unwrap().unwrap();
-    assert_eq!(device.queries, 54);
-    assert_eq!(observed.device.brightness_percent, Some(35));
-    assert_eq!(observed.modes.len(), 4);
-    for mode in &observed.modes {
-        assert_eq!(mode.keys.len(), 4);
-        assert_eq!(mode.lights.len(), 9);
+    {
+        let mut device = Device::from_capture(&hw2_fixture());
+        device.fragment_size = Some(20);
+        let observed = read(&mut device).await.unwrap().unwrap();
+        assert_eq!(device.queries, 54);
+        assert_eq!(observed.device.brightness_percent, Some(35));
+        assert_eq!(observed.modes.len(), 4);
+        for mode in &observed.modes {
+            assert_eq!(mode.keys.len(), 4);
+            assert_eq!(mode.lights.len(), 9);
+        }
+        assert_eq!(
+            observed.modes[0].keys[0].description.as_deref(),
+            Some("Voice")
+        );
+        assert!(matches!(
+            observed.modes[0].keys[2].action,
+            Some(Action::Macro { .. })
+        ));
+        assert!(observed.complete_configuration().is_some());
     }
-    assert_eq!(
-        observed.modes[0].keys[0].description.as_deref(),
-        Some("Voice")
-    );
-    assert!(matches!(
-        observed.modes[0].keys[2].action,
-        Some(Action::Macro { .. })
-    ));
-    assert!(observed.complete_configuration().is_some());
-}
 
-#[tokio::test]
-async fn malformed_catalog_frames_fail_before_field_queries() {
     for response in [
         frame(0x9f, &[]),
         frame(0x9f, &[1]),
@@ -300,132 +295,129 @@ async fn malformed_catalog_frames_fail_before_field_queries() {
         );
         assert_eq!(device.queries, 1);
     }
-}
 
-#[tokio::test]
-async fn legacy_field_acks_leave_only_the_unsupported_component_unknown() {
-    use crate::{
-        ahakey::information::Observation,
-        configuration::{ReadSelection, ReadTarget},
-    };
-    for (command, target) in [
-        (frame(0x88, &[0]), ReadTarget::Brightness {}),
-        (frame(0x87, &[0, 0]), ReadTarget::Key { mode: 0, index: 0 }),
-    ] {
-        let mut device = Device::new();
-        device.response(command.clone(), frame(command[2], &[0]));
-        let observed = read(&mut device).await.unwrap().unwrap();
-        assert!(observed.complete_configuration().is_none());
-        assert!(
-            observed
-                .modes
-                .iter()
-                .find(|m| m.mode == 3)
-                .unwrap()
-                .keys
-                .iter()
-                .all(|k| k.action.is_some())
-        );
-        assert_eq!(
-            device.observations[&target.capability_key()],
-            Observation::Unsupported
-        );
-        assert_eq!(device.observations["key:3:3"], Observation::Supported);
-        assert!(
-            read_selected(&mut device, &ReadSelection(vec![target]))
-                .await
-                .unwrap()
-                .is_none()
-        );
-    }
-}
-
-#[tokio::test]
-async fn selected_reads_never_query_unrelated_components_and_keep_absent_fields_unknown() {
-    use crate::configuration::{ReadSelection, ReadTarget};
-    for target in [
-        ReadTarget::Brightness {},
-        ReadTarget::Key { mode: 2, index: 3 },
-        ReadTarget::Lights { mode: 1 },
-    ] {
-        let mut device = Device::new();
-        device.responses.lock().unwrap().retain(|request, _| {
-            *request == frame(0x9f, &[])
-                || match target {
-                    ReadTarget::Brightness {} => *request == frame(0x88, &[0]),
-                    ReadTarget::Key { mode, index } => *request == frame(0x87, &[mode, index]),
-                    ReadTarget::Lights { mode } => {
-                        (0..9).any(|state| *request == frame(0x88, &[1, mode, state]))
-                    }
-                }
-        });
-        let read = read_selected(&mut device, &ReadSelection(vec![target.clone()]))
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(read.complete_configuration().is_none());
-        assert_eq!(
-            device.queries,
-            if matches!(target, ReadTarget::Lights { .. }) {
-                10
-            } else {
-                2
-            }
-        );
-        assert_eq!(
-            read.device.brightness_percent,
-            if matches!(target, ReadTarget::Brightness {}) {
-                Some(35)
-            } else {
-                None
-            }
-        );
-        assert_eq!(device.observations.len(), 1);
-        if let ReadTarget::Key { mode, index } = target {
-            assert_eq!(read.modes.len(), 1);
-            assert_eq!(read.modes[0].mode, mode);
-            assert_eq!(read.modes[0].keys.len(), 1);
-            assert_eq!(read.modes[0].keys[0].role, ROLES[index as usize]);
+    {
+        use crate::{
+            ahakey::information::Observation,
+            configuration::{ReadSelection, ReadTarget},
+        };
+        for (command, target) in [
+            (frame(0x88, &[0]), ReadTarget::Brightness {}),
+            (frame(0x87, &[0, 0]), ReadTarget::Key { mode: 0, index: 0 }),
+        ] {
+            let mut device = Device::new();
+            device.response(command.clone(), frame(command[2], &[0]));
+            let observed = read(&mut device).await.unwrap().unwrap();
+            assert!(observed.complete_configuration().is_none());
+            assert!(
+                observed
+                    .modes
+                    .iter()
+                    .find(|m| m.mode == 3)
+                    .unwrap()
+                    .keys
+                    .iter()
+                    .all(|k| k.action.is_some())
+            );
+            assert_eq!(
+                device.observations[&target.capability_key()],
+                Observation::Unsupported
+            );
+            assert_eq!(device.observations["key:3:3"], Observation::Supported);
+            assert!(
+                read_selected(&mut device, &ReadSelection(vec![target]))
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
         }
     }
-    let mut device = Device::new();
-    assert_eq!(
-        read_selected(
-            &mut device,
-            &ReadSelection(vec![ReadTarget::Key { mode: 4, index: 0 }])
-        )
-        .await
-        .unwrap_err()
-        .0,
-        "INVALID_PARAMS"
-    );
-    assert_eq!(device.queries, 0);
 }
 
 #[tokio::test]
-async fn malformed_selected_read_is_a_failure_and_never_becomes_legacy_support() {
-    use crate::{
-        ahakey::information::Observation,
-        configuration::{ReadSelection, ReadTarget},
-    };
-    let mut device = Device::new();
-    device.response(frame(0x87, &[1, 2]), frame(0x87, &[0, 3, 2, 0, 0, 0]));
-    assert_eq!(
-        read_selected(
-            &mut device,
-            &ReadSelection(vec![ReadTarget::Key { mode: 1, index: 2 }])
-        )
-        .await
-        .unwrap_err()
-        .0,
-        "DEVICE_INVALID_RESPONSE"
-    );
-    assert_eq!(device.observations["key:1:2"], Observation::Unknown);
-    assert_eq!(device.queries, 2);
-}
+async fn selected_reads_distinguish_unknown_fields_from_invalid_frames() {
+    {
+        use crate::configuration::{ReadSelection, ReadTarget};
+        for target in [
+            ReadTarget::Brightness {},
+            ReadTarget::Key { mode: 2, index: 3 },
+            ReadTarget::Lights { mode: 1 },
+        ] {
+            let mut device = Device::new();
+            device.responses.lock().unwrap().retain(|request, _| {
+                *request == frame(0x9f, &[])
+                    || match target {
+                        ReadTarget::Brightness {} => *request == frame(0x88, &[0]),
+                        ReadTarget::Key { mode, index } => *request == frame(0x87, &[mode, index]),
+                        ReadTarget::Lights { mode } => {
+                            (0..9).any(|state| *request == frame(0x88, &[1, mode, state]))
+                        }
+                    }
+            });
+            let read = read_selected(&mut device, &ReadSelection(vec![target.clone()]))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(read.complete_configuration().is_none());
+            assert_eq!(
+                device.queries,
+                if matches!(target, ReadTarget::Lights { .. }) {
+                    10
+                } else {
+                    2
+                }
+            );
+            assert_eq!(
+                read.device.brightness_percent,
+                if matches!(target, ReadTarget::Brightness {}) {
+                    Some(35)
+                } else {
+                    None
+                }
+            );
+            assert_eq!(device.observations.len(), 1);
+            if let ReadTarget::Key { mode, index } = target {
+                assert_eq!(read.modes.len(), 1);
+                assert_eq!(read.modes[0].mode, mode);
+                assert_eq!(read.modes[0].keys.len(), 1);
+                assert_eq!(read.modes[0].keys[0].role, ROLES[index as usize]);
+            }
+        }
+        let mut device = Device::new();
+        assert_eq!(
+            read_selected(
+                &mut device,
+                &ReadSelection(vec![ReadTarget::Key { mode: 4, index: 0 }])
+            )
+            .await
+            .unwrap_err()
+            .0,
+            "INVALID_PARAMS"
+        );
+        assert_eq!(device.queries, 0);
+    }
 
-#[tokio::test]
-async fn single_pass_preserves_unrepresentable_fields_without_resampling() {
+    {
+        use crate::{
+            ahakey::information::Observation,
+            configuration::{ReadSelection, ReadTarget},
+        };
+        let mut device = Device::new();
+        device.response(frame(0x87, &[1, 2]), frame(0x87, &[0, 3, 2, 0, 0, 0]));
+        assert_eq!(
+            read_selected(
+                &mut device,
+                &ReadSelection(vec![ReadTarget::Key { mode: 1, index: 2 }])
+            )
+            .await
+            .unwrap_err()
+            .0,
+            "DEVICE_INVALID_RESPONSE"
+        );
+        assert_eq!(device.observations["key:1:2"], Observation::Unknown);
+        assert_eq!(device.queries, 2);
+    }
+
     for name in ["chord", "nonAscii", "tooLarge", "unsupportedType"] {
         let response = case(name);
         let expected = key(&response, 0, 0).unwrap();
@@ -437,87 +429,76 @@ async fn single_pass_preserves_unrepresentable_fields_without_resampling() {
         assert_eq!(result.modes[0].keys[0], expected);
         assert!(result.complete_configuration().is_none());
     }
-}
 
-#[tokio::test]
-async fn malformed_addresses_lengths_selectors_and_ranges_are_rejected() {
-    let base = unhex(fixture()["responses"]["aabb870000ccdd"].as_str().unwrap());
-    for field in [4, 5, 6, 7, 9] {
-        let mut invalid_key = base.clone();
-        invalid_key[field] ^= 0x80;
-        assert_eq!(
-            key(&invalid_key, 0, 0).unwrap_err().0,
-            "DEVICE_INVALID_RESPONSE"
-        );
-    }
-    for command in [frame(0x88, &[0]), frame(0x88, &[1, 1, 0])] {
-        let response = Device::new().responses.lock().unwrap()[&command].clone();
-        let changes = if command.len() == 6 {
-            vec![(4, 1), (5, 101)]
-        } else {
-            vec![(4, 0), (5, 0), (6, 1), (7, 17)]
-        };
-        let mut invalid_responses = vec![
-            response[..response.len() - 1].to_vec(),
-            [response.clone(), vec![0]].concat(),
-        ];
-        for (field, value) in changes {
-            let mut malformed = response.clone();
-            malformed[field] = value;
-            invalid_responses.push(malformed);
-        }
-        for malformed in invalid_responses {
-            let mut device = Device::new();
-            device.response(command.clone(), malformed);
+    {
+        let base = unhex(fixture()["responses"]["aabb870000ccdd"].as_str().unwrap());
+        for field in [4, 5, 6, 7, 9] {
+            let mut invalid_key = base.clone();
+            invalid_key[field] ^= 0x80;
             assert_eq!(
-                read(&mut device).await.unwrap_err().0,
+                key(&invalid_key, 0, 0).unwrap_err().0,
                 "DEVICE_INVALID_RESPONSE"
             );
         }
-    }
-    let mut zero = Device::new();
-    zero.response(frame(0x88, &[0]), frame(0x88, &[0, 0, 0]));
-    let result = read(&mut zero).await.unwrap().unwrap();
-    assert_eq!(result.device.brightness_percent, Some(0));
-    assert!(result.complete_configuration().is_none());
-}
-
-#[tokio::test]
-async fn deadline_cancels_the_pending_read_and_allows_a_fresh_attempt() {
-    let mut device = Device::new();
-    device.stall = true;
-    assert_eq!(
-        read_bounded(&mut device, Duration::from_millis(5))
-            .await
-            .unwrap_err()
-            .0,
-        "DEVICE_TIMEOUT"
-    );
-    assert!(device.cancelled.load(Ordering::SeqCst));
-    assert!(
-        read(&mut device)
-            .await
-            .unwrap()
-            .unwrap()
-            .complete_configuration()
-            .is_some()
-    );
-}
-
-async fn ready(runtime: &Runtime, wanted: &str) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if runtime.subscribe().await.0["devices"][0]["connectionState"] == wanted {
-                break;
+        for command in [frame(0x88, &[0]), frame(0x88, &[1, 1, 0])] {
+            let response = Device::new().responses.lock().unwrap()[&command].clone();
+            let changes = if command.len() == 6 {
+                vec![(4, 1), (5, 101)]
+            } else {
+                vec![(4, 0), (5, 0), (6, 1), (7, 17)]
+            };
+            let mut invalid_responses = vec![
+                response[..response.len() - 1].to_vec(),
+                [response.clone(), vec![0]].concat(),
+            ];
+            for (field, value) in changes {
+                let mut malformed = response.clone();
+                malformed[field] = value;
+                invalid_responses.push(malformed);
             }
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            for malformed in invalid_responses {
+                let mut device = Device::new();
+                device.response(command.clone(), malformed);
+                assert_eq!(
+                    read(&mut device).await.unwrap_err().0,
+                    "DEVICE_INVALID_RESPONSE"
+                );
+            }
         }
-    })
-    .await
-    .unwrap();
+        let mut zero = Device::new();
+        zero.response(frame(0x88, &[0]), frame(0x88, &[0, 0, 0]));
+        let result = read(&mut zero).await.unwrap().unwrap();
+        assert_eq!(result.device.brightness_percent, Some(0));
+        assert!(result.complete_configuration().is_none());
+    }
 }
 
 #[tokio::test]
+async fn read_deadline_and_authenticated_reconnection() {
+    {
+        let mut device = Device::new();
+        device.stall = true;
+        assert_eq!(
+            read_bounded(&mut device, Duration::from_millis(5))
+                .await
+                .unwrap_err()
+                .0,
+            "DEVICE_TIMEOUT"
+        );
+        assert!(device.cancelled.load(Ordering::SeqCst));
+        assert!(
+            read(&mut device)
+                .await
+                .unwrap()
+                .unwrap()
+                .complete_configuration()
+                .is_some()
+        );
+    }
+
+    worker_and_authenticated_websocket_read_real_protocol_and_reconnect_without_writes().await;
+}
+
 async fn worker_and_authenticated_websocket_read_real_protocol_and_reconnect_without_writes() {
     for scenario in ["complete", "hw2", "tooLarge", "timeout"] {
         let directory = tempfile::tempdir().unwrap();
@@ -685,8 +666,21 @@ async fn worker_and_authenticated_websocket_read_real_protocol_and_reconnect_wit
     }
 }
 
+async fn ready(runtime: &Runtime, wanted: &str) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if runtime.subscribe().await.0["devices"][0]["connectionState"] == wanted {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
-async fn unverified_k1_does_not_report_an_ordinary_projection_as_the_voice_action() {
+async fn voice_ownership_requires_verified_route_or_typed_legacy_state() {
     struct Unverified(Device);
     #[async_trait]
     impl CommandTransport for Unverified {
@@ -712,10 +706,7 @@ async fn unverified_k1_does_not_report_an_ordinary_projection_as_the_voice_actio
     assert!(read.modes[0].keys[0].voice_route.is_none());
     assert!(read.modes[0].keys[0].description.is_some());
     assert!(!read.modes[0].keys[0].raw_binding.is_empty());
-}
 
-#[tokio::test]
-async fn legacy_voice_owner_requires_a_typed_96_reply_and_never_uses_a_write_ack_as_state() {
     struct Probe(Vec<u8>);
     #[async_trait]
     impl CommandTransport for Probe {

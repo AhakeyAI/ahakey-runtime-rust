@@ -153,7 +153,7 @@ fn now_ms() -> u64 {
 mod tests {
     use super::*;
     #[test]
-    fn native_identity_vectors_distinguish_hw1_hw2_and_unknown_formats() {
+    fn identity_catalog_and_connection_scoped_query_evidence() {
         for hw in ["hw1", "hw2"] {
             let key = format!("x1-c582-{hw}-p1-1.0.1-r001");
             let info = FirmwareIdentity::reported(key.as_bytes());
@@ -186,9 +186,7 @@ mod tests {
             FirmwareIdentity::reported(b"").status,
             IdentityStatus::Legacy
         );
-    }
-    #[test]
-    fn a_reported_catalog_never_implies_query_support_and_new_connections_start_unknown() {
+
         let mut first = DeviceInformation::new("connection-a".into());
         first.firmware = FirmwareIdentity::reported(b"x1-c582-hw2-p1-1.0.1-r001");
         assert_eq!(first.capabilities, DeviceCapabilities::default());

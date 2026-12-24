@@ -81,21 +81,7 @@ async fn presentation(io: &mut ModelX1, multi: bool) -> Result<Value> {
     }
     Ok(json!({"acknowledged":true,"multi":multi}))
 }
-#[test]
-fn ws3_presentation_requires_known_profiles_and_four_typed_slots() {
-    assert!(supports_presentation(Some("x1-c582-hw2-p1-1.0.1-r001")));
-    assert!(!supports_presentation(Some("x1-c582-hw2-p1-1.0.1-r002")));
-    assert!(!supports_presentation(None));
-    assert_eq!(
-        multi_frame([1, 2, 3, 0], None).unwrap(),
-        vec![
-            0xaa, 0xbb, 0x99, 1, 1, 1, 0, 1, 2, 0, 1, 3, 0, 0, 0, 0, 0xcc, 0xdd
-        ]
-    );
-    assert!(multi_frame([0, 0, 4, 0], None).is_err());
-    assert_eq!(multi_frame([1, 2, 3, 0], Some(1)).unwrap()[9], 1);
-    assert_eq!(multi_frame([0; 4], Some(1)).unwrap()[9], 0);
-}
+
 pub(super) async fn run(io: &mut ModelX1, control: &Control) -> Result<Value> {
     use Control::*;
     control.validate()?;
@@ -179,7 +165,20 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn reject_generic_ack_and_other_mode() {
+    async fn typed_presentation_slots_require_matching_profiles_and_replies() {
+        assert!(supports_presentation(Some("x1-c582-hw2-p1-1.0.1-r001")));
+        assert!(!supports_presentation(Some("x1-c582-hw2-p1-1.0.1-r002")));
+        assert!(!supports_presentation(None));
+        assert_eq!(
+            multi_frame([1, 2, 3, 0], None).unwrap(),
+            vec![
+                0xaa, 0xbb, 0x99, 1, 1, 1, 0, 1, 2, 0, 1, 3, 0, 0, 0, 0, 0xcc, 0xdd
+            ]
+        );
+        assert!(multi_frame([0, 0, 4, 0], None).is_err());
+        assert_eq!(multi_frame([1, 2, 3, 0], Some(1)).unwrap()[9], 1);
+        assert_eq!(multi_frame([0; 4], Some(1)).unwrap()[9], 0);
+
         assert!(standby(&mut Probe(frame(0x95, &[0]))).await.is_err());
         assert_eq!(
             standby(&mut Probe(frame(0x95, &[0, 120, 0])))
