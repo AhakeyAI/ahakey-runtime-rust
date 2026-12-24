@@ -441,103 +441,105 @@ mod tests {
         }
     }
     #[test]
-    fn terminal_focus_is_unique_local_display_only_and_expires() {
-        let mut c = Controller::default();
-        c.preferences.enabled = true;
-        let tty = Terminal {
-            device: 3,
-            process_group: 27,
-            leader_started_seconds: 42,
-            leader_started_microseconds: 123456,
-        };
-        c.receive_at(event("codex", "UserPromptSubmit"), None, Some(tty))
-            .unwrap();
-        c.presentation_slots();
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(6);
-        c.focus = Some((
-            Terminal {
-                leader_started_seconds: 43,
-                ..tty
-            },
-            until,
-        ));
-        assert_eq!(c.focused_slot(), None);
-        c.focus = Some((tty, until));
-        assert_eq!(c.focused_slot(), Some(0));
-        assert!(!serde_json::to_string(&c).unwrap().contains("leaderStarted"));
-        c.focus = Some((tty, std::time::Instant::now()));
-        assert_eq!(c.focused_slot(), None);
-        c.focus = Some((tty, until));
-        c.receive_at(event("kimi", "UserPromptSubmit"), None, Some(tty))
-            .unwrap();
-        c.presentation_slots();
-        assert_eq!(c.focused_slot(), None);
-        assert_eq!(c.selected_request_id, None);
-    }
-    #[test]
-    fn slots_keep_active_tasks_in_place_and_show_waiters_before_completed_tasks() {
-        let mut controller = Controller::default();
-        controller.preferences.enabled = true;
-        for (i, name) in ["codex", "kimi", "pi", "cline"].iter().enumerate() {
-            controller.receive(event(name, "UserPromptSubmit")).unwrap();
-            assert_eq!(controller.presentation_slots()[i], 1);
+    fn task_focus_and_display_priority_never_grant_permission() {
+        {
+            let mut c = Controller::default();
+            c.preferences.enabled = true;
+            let tty = Terminal {
+                device: 3,
+                process_group: 27,
+                leader_started_seconds: 42,
+                leader_started_microseconds: 123456,
+            };
+            c.receive_at(event("codex", "UserPromptSubmit"), None, Some(tty))
+                .unwrap();
+            c.presentation_slots();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(6);
+            c.focus = Some((
+                Terminal {
+                    leader_started_seconds: 43,
+                    ..tty
+                },
+                until,
+            ));
+            assert_eq!(c.focused_slot(), None);
+            c.focus = Some((tty, until));
+            assert_eq!(c.focused_slot(), Some(0));
+            assert!(!serde_json::to_string(&c).unwrap().contains("leaderStarted"));
+            c.focus = Some((tty, std::time::Instant::now()));
+            assert_eq!(c.focused_slot(), None);
+            c.focus = Some((tty, until));
+            c.receive_at(event("kimi", "UserPromptSubmit"), None, Some(tty))
+                .unwrap();
+            c.presentation_slots();
+            assert_eq!(c.focused_slot(), None);
+            assert_eq!(c.selected_request_id, None);
         }
-        controller.receive(event("kimi", "Stop")).unwrap();
-        assert_eq!(controller.presentation_slots(), [1, 3, 1, 1]);
-        controller
-            .receive(event("copilot", "PermissionRequest"))
-            .unwrap();
-        assert_eq!(controller.presentation_slots(), [1, 2, 1, 1]);
-        controller.receive(event("copilot", "SessionEnd")).unwrap();
-        assert_eq!(controller.presentation_slots(), [1, 3, 1, 1]);
-        controller.receive(event("codex", "SessionEnd")).unwrap();
-        assert_eq!(controller.presentation_slots(), [0, 3, 1, 1]);
-    }
 
-    #[test]
-    fn only_permission_events_wait_and_decisions_are_once_only() {
-        let mut c = Controller::default();
-        c.preferences.enabled = true;
-        assert_eq!(
-            c.receive(event("codex", "PreToolUse")).unwrap()["decision"],
-            "defer"
-        );
-        let e = event("codex", "PermissionRequest");
-        let result = c.receive(e.clone()).unwrap();
-        assert_eq!(c.receive(e).unwrap(), result);
-        let id = result["requestId"].as_str().unwrap();
-        c.decide(id, "deny").unwrap();
-        assert_eq!(
-            c.decide(id, "allow").unwrap_err().0,
-            "HOOK_REQUEST_FINISHED"
-        );
-    }
-    #[test]
-    fn timeout_and_disable_never_allow_pending_requests() {
-        let mut c = Controller::default();
-        c.preferences.enabled = true;
-        c.receive(event("claude", "PermissionRequest")).unwrap();
-        c.approvals[0].deadline = std::time::Instant::now();
-        c.expire();
-        assert_eq!(c.approvals[0].decision, "defer");
-        c.receive(event("cursor", "beforeShellExecution")).unwrap();
-        c.deactivate();
-        assert!(c.approvals.iter().all(|a| a.decision == "defer"));
-    }
-    #[test]
-    fn protocol_outputs_do_not_invent_ask_for_permission_request() {
-        assert_eq!(
-            hook_output("claude", "PermissionRequest", "defer"),
-            json!({})
-        );
-        assert_eq!(
-            hook_output("codex", "PermissionRequest", "allow")["hookSpecificOutput"]["decision"]["behavior"],
-            "allow"
-        );
-        assert_eq!(
-            hook_output("cursor", "beforeShellExecution", "defer")["permission"],
-            "ask"
-        );
-        assert_eq!(hook_output("codex", "PreToolUse", "allow"), json!({}));
+        {
+            let mut controller = Controller::default();
+            controller.preferences.enabled = true;
+            for (i, name) in ["codex", "kimi", "pi", "cline"].iter().enumerate() {
+                controller.receive(event(name, "UserPromptSubmit")).unwrap();
+                assert_eq!(controller.presentation_slots()[i], 1);
+            }
+            controller.receive(event("kimi", "Stop")).unwrap();
+            assert_eq!(controller.presentation_slots(), [1, 3, 1, 1]);
+            controller
+                .receive(event("copilot", "PermissionRequest"))
+                .unwrap();
+            assert_eq!(controller.presentation_slots(), [1, 2, 1, 1]);
+            controller.receive(event("copilot", "SessionEnd")).unwrap();
+            assert_eq!(controller.presentation_slots(), [1, 3, 1, 1]);
+            controller.receive(event("codex", "SessionEnd")).unwrap();
+            assert_eq!(controller.presentation_slots(), [0, 3, 1, 1]);
+        }
+
+        {
+            let mut c = Controller::default();
+            c.preferences.enabled = true;
+            assert_eq!(
+                c.receive(event("codex", "PreToolUse")).unwrap()["decision"],
+                "defer"
+            );
+            let e = event("codex", "PermissionRequest");
+            let result = c.receive(e.clone()).unwrap();
+            assert_eq!(c.receive(e).unwrap(), result);
+            let id = result["requestId"].as_str().unwrap();
+            c.decide(id, "deny").unwrap();
+            assert_eq!(
+                c.decide(id, "allow").unwrap_err().0,
+                "HOOK_REQUEST_FINISHED"
+            );
+        }
+
+        {
+            let mut c = Controller::default();
+            c.preferences.enabled = true;
+            c.receive(event("claude", "PermissionRequest")).unwrap();
+            c.approvals[0].deadline = std::time::Instant::now();
+            c.expire();
+            assert_eq!(c.approvals[0].decision, "defer");
+            c.receive(event("cursor", "beforeShellExecution")).unwrap();
+            c.deactivate();
+            assert!(c.approvals.iter().all(|a| a.decision == "defer"));
+        }
+
+        {
+            assert_eq!(
+                hook_output("claude", "PermissionRequest", "defer"),
+                json!({})
+            );
+            assert_eq!(
+                hook_output("codex", "PermissionRequest", "allow")["hookSpecificOutput"]["decision"]
+                    ["behavior"],
+                "allow"
+            );
+            assert_eq!(
+                hook_output("cursor", "beforeShellExecution", "defer")["permission"],
+                "ask"
+            );
+            assert_eq!(hook_output("codex", "PreToolUse", "allow"), json!({}));
+        }
     }
 }

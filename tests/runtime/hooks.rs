@@ -167,21 +167,21 @@ async fn setup() -> (
 }
 
 #[tokio::test]
-async fn automatic_binding_can_be_on_the_lower_position() {
-    let (_dir, runtime, up, _, _) = setup_with_binding(Some(0), true).await;
-    up.store(true, Ordering::SeqCst);
-    let request = runtime
-        .hook_event(event("codex", "PermissionRequest"))
-        .await
-        .unwrap();
-    let id = request["requestId"].as_str().unwrap();
-    assert_eq!(runtime.hook_poll(id).await.unwrap()["decision"], "pending");
-    up.store(false, Ordering::SeqCst);
-    assert_eq!(runtime.hook_poll(id).await.unwrap()["decision"], "allow");
-    runtime.shutdown().await;
-}
-#[tokio::test]
-async fn manual_disabled_shortcut_and_macro_bindings_do_not_approve() {
+async fn smoke_automatic_approval_requires_fresh_verified_binding() {
+    {
+        let (_dir, runtime, up, _, _) = setup_with_binding(Some(0), true).await;
+        up.store(true, Ordering::SeqCst);
+        let request = runtime
+            .hook_event(event("codex", "PermissionRequest"))
+            .await
+            .unwrap();
+        let id = request["requestId"].as_str().unwrap();
+        assert_eq!(runtime.hook_poll(id).await.unwrap()["decision"], "pending");
+        up.store(false, Ordering::SeqCst);
+        assert_eq!(runtime.hook_poll(id).await.unwrap()["decision"], "allow");
+        runtime.shutdown().await;
+    }
+
     for kind in [1, 2, 3, 4] {
         let (_dir, runtime, up, _, _) = setup_with_binding(Some(kind), false).await;
         up.store(true, Ordering::SeqCst);
@@ -198,129 +198,208 @@ async fn manual_disabled_shortcut_and_macro_bindings_do_not_approve() {
         );
         runtime.shutdown().await;
     }
+
+    {
+        let (_dir, runtime, automatic, _, _) = setup_with_binding(None, false).await;
+        automatic.store(true, Ordering::SeqCst);
+        let request = runtime
+            .hook_event(event("codex", "PermissionRequest"))
+            .await
+            .unwrap();
+        assert_eq!(
+            runtime
+                .hook_poll(request["requestId"].as_str().unwrap())
+                .await
+                .unwrap()["decision"],
+            "pending"
+        );
+        runtime.shutdown().await;
+    }
+
+    {
+        let (_dir, runtime, automatic, fail, reads) = setup().await;
+        let pending = runtime
+            .hook_event(event("claude", "PermissionRequest"))
+            .await
+            .unwrap();
+        let id = pending["requestId"].as_str().unwrap();
+        let before = reads.load(Ordering::SeqCst);
+        assert_eq!(runtime.hook_poll(id).await.unwrap()["decision"], "pending");
+        assert!(reads.load(Ordering::SeqCst) > before);
+        automatic.store(true, Ordering::SeqCst);
+        assert_eq!(runtime.hook_poll(id).await.unwrap()["decision"], "allow");
+        let second = runtime
+            .hook_event(event("codex", "PermissionRequest"))
+            .await
+            .unwrap();
+        fail.store(true, Ordering::SeqCst);
+        assert_eq!(
+            runtime
+                .hook_poll(second["requestId"].as_str().unwrap())
+                .await
+                .unwrap()["decision"],
+            "defer"
+        );
+        assert_eq!(runtime.hooks().await["preferences"]["enabled"], false);
+        runtime.shutdown().await;
+    }
+
+    {
+        use ahakey_runtime_rust::ahakey::{information::DeviceInformation, lever::Bindings};
+        struct Cached;
+        #[async_trait]
+        impl Hardware for Cached {
+            fn information(&self) -> Option<DeviceInformation> {
+                let mut info = DeviceInformation::new("cached-connection".into());
+                info.lever = Some(Bindings::legacy(Some(0)));
+                Some(info)
+            }
+            fn configuration_commands(&self, _: &Configuration) -> Result<Vec<Vec<u8>>> {
+                panic!("read-only")
+            }
+            async fn connect(&mut self) -> Result<HardwareState> {
+                self.refresh().await
+            }
+            async fn disconnect(&mut self) -> Result<()> {
+                Ok(())
+            }
+            async fn refresh(&mut self) -> Result<HardwareState> {
+                Ok(ahakey_runtime_rust::ahakey::state::X1State::from_bytes(&[
+                    0xaa, 0xbb, 0, 80, 50, 1, 0, 0, 6, 0, 60, 0xcc, 0xdd,
+                ])
+                .unwrap()
+                .0)
+            }
+            async fn write_confirmed(&mut self, _: &[u8]) -> Result<()> {
+                panic!("read-only")
+            }
+            // Inherits the position-only default refresh_lever, so even cached
+            // automatic bindings may never satisfy a new approval request.
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Runtime::open(dir.path().join("state.json")).await.unwrap();
+        runtime
+            .register(
+                AhaKey {
+                    device_id: "x1".into(),
+                    name: "Cached".into(),
+                    hardware: Box::new(Cached),
+                },
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        super::support::ready(&runtime).await;
+        assert_eq!(
+            runtime.subscribe().await.0["devices"][0]["lever"],
+            "automatic"
+        );
+        runtime
+            .configure_hooks(Preferences {
+                enabled: true,
+                device_id: Some("x1".into()),
+                allow_automatic: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let request = runtime
+            .hook_event(event("codex", "PermissionRequest"))
+            .await
+            .unwrap();
+        assert_eq!(
+            runtime
+                .hook_poll(request["requestId"].as_str().unwrap())
+                .await
+                .unwrap()["decision"],
+            "pending"
+        );
+        runtime.shutdown().await;
+    }
 }
 
 #[tokio::test]
-async fn unknown_binding_must_not_auto_approve_even_when_physical_position_is_up() {
-    let (_dir, runtime, automatic, _, _) = setup_with_binding(None, false).await;
-    automatic.store(true, Ordering::SeqCst);
-    let request = runtime
-        .hook_event(event("codex", "PermissionRequest"))
-        .await
-        .unwrap();
-    assert_eq!(
+async fn smoke_hook_confirmation_is_unambiguous_and_never_replayed() {
+    {
+        let (_dir, runtime, _, _, _) = setup().await;
         runtime
-            .hook_poll(request["requestId"].as_str().unwrap())
-            .await
-            .unwrap()["decision"],
-        "pending"
-    );
-    runtime.shutdown().await;
-}
-
-#[tokio::test]
-async fn smoke_automatic_approval_requires_a_new_successful_physical_read() {
-    let (_dir, runtime, automatic, fail, reads) = setup().await;
-    let pending = runtime
-        .hook_event(event("claude", "PermissionRequest"))
-        .await
-        .unwrap();
-    let id = pending["requestId"].as_str().unwrap();
-    let before = reads.load(Ordering::SeqCst);
-    assert_eq!(runtime.hook_poll(id).await.unwrap()["decision"], "pending");
-    assert!(reads.load(Ordering::SeqCst) > before);
-    automatic.store(true, Ordering::SeqCst);
-    assert_eq!(runtime.hook_poll(id).await.unwrap()["decision"], "allow");
-    let second = runtime
-        .hook_event(event("codex", "PermissionRequest"))
-        .await
-        .unwrap();
-    fail.store(true, Ordering::SeqCst);
-    assert_eq!(
+            .input_message(InputMessage::State(InputState {
+                status: "listening".into(),
+                permission: "granted".into(),
+                devices: vec![InputDevice {
+                    input_device_id: "hid-1".into(),
+                    name: "AhaKey".into(),
+                    stable_id: None,
+                    pressed_usages: vec![],
+                }],
+            }))
+            .await;
         runtime
-            .hook_poll(second["requestId"].as_str().unwrap())
+            .configure_hooks(Preferences {
+                enabled: true,
+                device_id: Some("x1".into()),
+                input_device_id: Some("hid-1".into()),
+                approve_usage: Some(28),
+                reject_usage: Some(17),
+                ..Default::default()
+            })
             .await
-            .unwrap()["decision"],
-        "defer"
-    );
-    assert_eq!(runtime.hooks().await["preferences"]["enabled"], false);
-    runtime.shutdown().await;
-}
-#[tokio::test]
-async fn smoke_hardware_confirmation_needs_an_unambiguous_pending_request() {
-    let (_dir, runtime, _, _, _) = setup().await;
-    runtime
-        .input_message(InputMessage::State(InputState {
-            status: "listening".into(),
-            permission: "granted".into(),
-            devices: vec![InputDevice {
+            .unwrap();
+        let a = runtime
+            .hook_event(event("claude", "PermissionRequest"))
+            .await
+            .unwrap();
+        let b = runtime
+            .hook_event(event("cursor", "beforeShellExecution"))
+            .await
+            .unwrap();
+        let key = |pressed| {
+            InputMessage::Key(KeyEvent {
                 input_device_id: "hid-1".into(),
                 name: "AhaKey".into(),
-                stable_id: None,
-                pressed_usages: vec![],
-            }],
-        }))
-        .await;
-    runtime
-        .configure_hooks(Preferences {
-            enabled: true,
-            device_id: Some("x1".into()),
-            input_device_id: Some("hid-1".into()),
-            approve_usage: Some(28),
-            reject_usage: Some(17),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let a = runtime
-        .hook_event(event("claude", "PermissionRequest"))
-        .await
-        .unwrap();
-    let b = runtime
-        .hook_event(event("cursor", "beforeShellExecution"))
-        .await
-        .unwrap();
-    let key = |pressed| {
-        InputMessage::Key(KeyEvent {
-            input_device_id: "hid-1".into(),
-            name: "AhaKey".into(),
-            usage: 28,
-            pressed,
-            timestamp_ms: "1".into(),
-            held_ms: None,
-        })
-    };
-    runtime.input_message(key(true)).await;
-    assert_eq!(
+                usage: 28,
+                pressed,
+                timestamp_ms: "1".into(),
+                held_ms: None,
+            })
+        };
+        runtime.input_message(key(true)).await;
+        assert_eq!(
+            runtime
+                .hook_poll(a["requestId"].as_str().unwrap())
+                .await
+                .unwrap()["decision"],
+            "pending"
+        );
+        runtime.input_message(key(false)).await;
         runtime
-            .hook_poll(a["requestId"].as_str().unwrap())
+            .hook_select(Some(b["requestId"].as_str().unwrap().into()), None)
             .await
-            .unwrap()["decision"],
-        "pending"
-    );
-    runtime.input_message(key(false)).await;
-    runtime
-        .hook_select(Some(b["requestId"].as_str().unwrap().into()), None)
-        .await
-        .unwrap();
-    runtime.input_message(key(true)).await;
-    assert_eq!(
-        runtime
-            .hook_poll(b["requestId"].as_str().unwrap())
-            .await
-            .unwrap()["decision"],
-        "allow"
-    );
-    assert_eq!(
-        runtime
-            .hook_poll(a["requestId"].as_str().unwrap())
-            .await
-            .unwrap()["decision"],
-        "pending"
-    );
-    runtime.shutdown().await;
+            .unwrap();
+        runtime.input_message(key(true)).await;
+        assert_eq!(
+            runtime
+                .hook_poll(b["requestId"].as_str().unwrap())
+                .await
+                .unwrap()["decision"],
+            "allow"
+        );
+        assert_eq!(
+            runtime
+                .hook_poll(a["requestId"].as_str().unwrap())
+                .await
+                .unwrap()["decision"],
+            "pending"
+        );
+        runtime.shutdown().await;
+    }
+
+    real_hook_binary_returns_the_decision_from_authenticated_runtime().await;
+
+    restart_restores_manual_linkage_but_never_automatic_approval_or_pending_requests().await;
 }
-#[tokio::test]
+
 async fn real_hook_binary_returns_the_decision_from_authenticated_runtime() {
     use tokio::io::AsyncWriteExt;
     let (dir, runtime, _, _, _) = setup().await;
@@ -419,7 +498,6 @@ async fn real_hook_binary_returns_the_decision_from_authenticated_runtime() {
     runtime.shutdown().await;
 }
 
-#[tokio::test]
 async fn restart_restores_manual_linkage_but_never_automatic_approval_or_pending_requests() {
     let (dir, runtime, automatic, fail, reads) = setup().await;
     let pending = runtime
@@ -481,80 +559,5 @@ async fn restart_restores_manual_linkage_but_never_automatic_approval_or_pending
     drop(runtime);
     let runtime = Runtime::open(dir.path().join("state.json")).await.unwrap();
     assert_eq!(runtime.hooks().await["preferences"]["enabled"], false);
-    runtime.shutdown().await;
-}
-
-#[tokio::test]
-async fn cached_binding_is_not_fresh_approval_proof() {
-    use ahakey_runtime_rust::ahakey::{information::DeviceInformation, lever::Bindings};
-    struct Cached;
-    #[async_trait]
-    impl Hardware for Cached {
-        fn information(&self) -> Option<DeviceInformation> {
-            let mut info = DeviceInformation::new("cached-connection".into());
-            info.lever = Some(Bindings::legacy(Some(0)));
-            Some(info)
-        }
-        fn configuration_commands(&self, _: &Configuration) -> Result<Vec<Vec<u8>>> {
-            panic!("read-only")
-        }
-        async fn connect(&mut self) -> Result<HardwareState> {
-            self.refresh().await
-        }
-        async fn disconnect(&mut self) -> Result<()> {
-            Ok(())
-        }
-        async fn refresh(&mut self) -> Result<HardwareState> {
-            Ok(ahakey_runtime_rust::ahakey::state::X1State::from_bytes(&[
-                0xaa, 0xbb, 0, 80, 50, 1, 0, 0, 6, 0, 60, 0xcc, 0xdd,
-            ])
-            .unwrap()
-            .0)
-        }
-        async fn write_confirmed(&mut self, _: &[u8]) -> Result<()> {
-            panic!("read-only")
-        }
-        // Inherits the position-only default refresh_lever, so even cached
-        // automatic bindings may never satisfy a new approval request.
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let runtime = Runtime::open(dir.path().join("state.json")).await.unwrap();
-    runtime
-        .register(
-            AhaKey {
-                device_id: "x1".into(),
-                name: "Cached".into(),
-                hardware: Box::new(Cached),
-            },
-            None,
-            false,
-        )
-        .await
-        .unwrap();
-    super::support::ready(&runtime).await;
-    assert_eq!(
-        runtime.subscribe().await.0["devices"][0]["lever"],
-        "automatic"
-    );
-    runtime
-        .configure_hooks(Preferences {
-            enabled: true,
-            device_id: Some("x1".into()),
-            allow_automatic: true,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let request = runtime
-        .hook_event(event("codex", "PermissionRequest"))
-        .await
-        .unwrap();
-    assert_eq!(
-        runtime
-            .hook_poll(request["requestId"].as_str().unwrap())
-            .await
-            .unwrap()["decision"],
-        "pending"
-    );
     runtime.shutdown().await;
 }

@@ -151,107 +151,109 @@ async fn finish(runtime: &Runtime, request: Edit) -> ahakey_runtime_rust::operat
     super::support::terminal(runtime, &id).await
 }
 #[tokio::test]
-async fn smoke_confirmed_write_is_scoped_durable_and_deduplicated() {
-    let (dir, runtime, shared) = setup().await;
-    let before = runtime.configuration("x1").await.unwrap().base_token;
-    let req = request(defaults(), [pos(2), pos(0)]);
-    let op = finish(&runtime, req.clone()).await;
-    assert_eq!(op.status, "completed");
-    assert_eq!(op.effect, "complete");
-    assert!(op.lever_receipt.unwrap().wrote);
-    assert_eq!(shared.lock().unwrap().positions, req.positions);
-    assert_eq!(shared.lock().unwrap().writes, 1);
-    assert_eq!(
-        runtime.configuration("x1").await.unwrap().base_token,
-        before
-    );
-    assert_eq!(
-        runtime.edit_lever(req.clone()).await.unwrap().status,
-        "completed"
-    );
-    assert_eq!(shared.lock().unwrap().writes, 1);
-    runtime.shutdown().await;
-    drop(runtime);
-    let reopened = Runtime::open(dir.path().join("state.json")).await.unwrap();
-    assert_eq!(
-        reopened
-            .operation(&req.operation_id)
-            .await
-            .unwrap()
-            .lever_receipt
-            .unwrap()
-            .positions,
-        req.positions
-    );
-    reopened.shutdown().await;
-}
-#[tokio::test]
-async fn external_changes_require_review_and_review_is_checked_again() {
-    let (_dir, runtime, shared) = setup().await;
-    shared.lock().unwrap().positions = [pos(2), pos(1)];
-    let first = finish(&runtime, request(defaults(), [pos(1), pos(0)])).await;
-    assert_eq!(first.error_code.as_deref(), Some("LEVER_CONFLICT"));
-    assert_eq!(first.effect, "none");
-    let reviewed = first.lever_conflict.unwrap().current;
-    shared.lock().unwrap().positions = [pos(2), pos(2)];
-    let again = finish(&runtime, request(reviewed, [pos(1), pos(0)])).await;
-    assert_eq!(again.error_code.as_deref(), Some("LEVER_CONFLICT"));
-    assert_eq!(shared.lock().unwrap().writes, 0);
-    let final_op = finish(
-        &runtime,
-        request(again.lever_conflict.unwrap().current, [pos(1), pos(0)]),
-    )
-    .await;
-    assert_eq!(final_op.status, "completed");
-    runtime.shutdown().await;
-}
-#[tokio::test]
-async fn ack_without_matching_readback_retains_unknown_effect() {
-    let (_dir, runtime, shared) = setup().await;
-    shared.lock().unwrap().ignore_write = true;
-    let op = finish(&runtime, request(defaults(), [pos(2), pos(0)])).await;
-    assert_eq!(op.error_code.as_deref(), Some("LEVER_READBACK_MISMATCH"));
-    assert_eq!(op.effect, "unknown");
-    assert!(op.lever_receipt.is_none());
-    assert_eq!(
-        runtime.subscribe().await.0["devices"][0]["information"]["lever"]["positions"][0]["bindType"],
-        0
-    );
-    runtime.shutdown().await;
-}
-#[tokio::test]
-async fn no_op_and_legacy_and_other_connection_do_not_write() {
-    let (_dir, runtime, shared) = setup().await;
-    let mut old = request(defaults(), [pos(2), pos(0)]);
-    old.connection_id = "old-connection".into();
-    assert_eq!(
-        runtime.edit_lever(old).await.unwrap_err().0,
-        "CONNECTION_CHANGED"
-    );
-    let op = finish(&runtime, request(defaults(), defaults())).await;
-    assert!(!op.lever_receipt.unwrap().wrote);
-    shared.lock().unwrap().legacy = true;
-    let op = finish(&runtime, request(defaults(), [pos(2), pos(0)])).await;
-    assert_eq!(op.error_code.as_deref(), Some("UNSUPPORTED_CAPABILITY"));
-    assert_eq!(op.effect, "none");
-    assert_eq!(shared.lock().unwrap().writes, 0);
-    runtime.shutdown().await;
-}
-#[test]
-fn invalid_target_cannot_enter_the_journal() {
-    let mut req = request(defaults(), [pos(2), pos(0)]);
-    req.positions[0] = Position {
-        bind_type: 3,
-        action: vec![0x74, 2, 1, 4],
-    };
-    assert!(req.validate().is_err());
-    let value = serde_json::to_value(request(defaults(), defaults())).unwrap();
-    let mut extra = value.clone();
-    extra["force"] = serde_json::json!(true);
-    assert!(serde_json::from_value::<Edit>(extra).is_err());
-    let mut missing = value;
-    missing.as_object_mut().unwrap().remove("baseline");
-    assert!(serde_json::from_value::<Edit>(missing).is_err());
+async fn smoke_lever_edit_checks_scope_baseline_and_durable_receipt() {
+    {
+        let (dir, runtime, shared) = setup().await;
+        let before = runtime.configuration("x1").await.unwrap().base_token;
+        let req = request(defaults(), [pos(2), pos(0)]);
+        let op = finish(&runtime, req.clone()).await;
+        assert_eq!(op.status, "completed");
+        assert_eq!(op.effect, "complete");
+        assert!(op.lever_receipt.unwrap().wrote);
+        assert_eq!(shared.lock().unwrap().positions, req.positions);
+        assert_eq!(shared.lock().unwrap().writes, 1);
+        assert_eq!(
+            runtime.configuration("x1").await.unwrap().base_token,
+            before
+        );
+        assert_eq!(
+            runtime.edit_lever(req.clone()).await.unwrap().status,
+            "completed"
+        );
+        assert_eq!(shared.lock().unwrap().writes, 1);
+        runtime.shutdown().await;
+        drop(runtime);
+        let reopened = Runtime::open(dir.path().join("state.json")).await.unwrap();
+        assert_eq!(
+            reopened
+                .operation(&req.operation_id)
+                .await
+                .unwrap()
+                .lever_receipt
+                .unwrap()
+                .positions,
+            req.positions
+        );
+        reopened.shutdown().await;
+    }
+
+    {
+        let (_dir, runtime, shared) = setup().await;
+        shared.lock().unwrap().positions = [pos(2), pos(1)];
+        let first = finish(&runtime, request(defaults(), [pos(1), pos(0)])).await;
+        assert_eq!(first.error_code.as_deref(), Some("LEVER_CONFLICT"));
+        assert_eq!(first.effect, "none");
+        let reviewed = first.lever_conflict.unwrap().current;
+        shared.lock().unwrap().positions = [pos(2), pos(2)];
+        let again = finish(&runtime, request(reviewed, [pos(1), pos(0)])).await;
+        assert_eq!(again.error_code.as_deref(), Some("LEVER_CONFLICT"));
+        assert_eq!(shared.lock().unwrap().writes, 0);
+        let final_op = finish(
+            &runtime,
+            request(again.lever_conflict.unwrap().current, [pos(1), pos(0)]),
+        )
+        .await;
+        assert_eq!(final_op.status, "completed");
+        runtime.shutdown().await;
+    }
+
+    {
+        let (_dir, runtime, shared) = setup().await;
+        shared.lock().unwrap().ignore_write = true;
+        let op = finish(&runtime, request(defaults(), [pos(2), pos(0)])).await;
+        assert_eq!(op.error_code.as_deref(), Some("LEVER_READBACK_MISMATCH"));
+        assert_eq!(op.effect, "unknown");
+        assert!(op.lever_receipt.is_none());
+        assert_eq!(
+            runtime.subscribe().await.0["devices"][0]["information"]["lever"]["positions"][0]["bindType"],
+            0
+        );
+        runtime.shutdown().await;
+    }
+
+    {
+        let (_dir, runtime, shared) = setup().await;
+        let mut old = request(defaults(), [pos(2), pos(0)]);
+        old.connection_id = "old-connection".into();
+        assert_eq!(
+            runtime.edit_lever(old).await.unwrap_err().0,
+            "CONNECTION_CHANGED"
+        );
+        let op = finish(&runtime, request(defaults(), defaults())).await;
+        assert!(!op.lever_receipt.unwrap().wrote);
+        shared.lock().unwrap().legacy = true;
+        let op = finish(&runtime, request(defaults(), [pos(2), pos(0)])).await;
+        assert_eq!(op.error_code.as_deref(), Some("UNSUPPORTED_CAPABILITY"));
+        assert_eq!(op.effect, "none");
+        assert_eq!(shared.lock().unwrap().writes, 0);
+        runtime.shutdown().await;
+    }
+
+    {
+        let mut req = request(defaults(), [pos(2), pos(0)]);
+        req.positions[0] = Position {
+            bind_type: 3,
+            action: vec![0x74, 2, 1, 4],
+        };
+        assert!(req.validate().is_err());
+        let value = serde_json::to_value(request(defaults(), defaults())).unwrap();
+        let mut extra = value.clone();
+        extra["force"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<Edit>(extra).is_err());
+        let mut missing = value;
+        missing.as_object_mut().unwrap().remove("baseline");
+        assert!(serde_json::from_value::<Edit>(missing).is_err());
+    }
 }
 
 #[tokio::test(start_paused = true)]

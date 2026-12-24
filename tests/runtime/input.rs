@@ -4,7 +4,7 @@ use ahakey_runtime_rust::{
 };
 
 #[tokio::test]
-async fn smoke_input_snapshot_recovers_held_keys_and_permission_loss_clears_them() {
+async fn smoke_input_recovery_handles_permission_and_helper_loss() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = Runtime::open(directory.path().join("journal.json"))
         .await
@@ -58,10 +58,7 @@ async fn smoke_input_snapshot_recovers_held_keys_and_permission_loss_clears_them
     assert!(!journal.contains("hid-123"));
     assert!(!journal.contains("timestampMs"));
     runtime.shutdown().await;
-}
 
-#[tokio::test]
-async fn missing_native_helper_reports_error_without_affecting_runtime() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = Runtime::open(directory.path().join("journal.json"))
         .await
