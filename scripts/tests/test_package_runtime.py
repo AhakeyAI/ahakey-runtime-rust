@@ -40,9 +40,17 @@ class ReleasePackages(unittest.TestCase):
         struct.pack_into('<I', data, 4, architecture)
         (self.binaries / name).write_bytes(data)
 
-    def test_macos_payload_keeps_helper_without_build_metadata(self):
-        for name in ['ahakey-runtime-rust', 'ahakey-input-monitor']:
-            self.macho(name)
+    def test_macos_staging_rejects_bad_inputs_and_verifies_installed_helper(self):
+        self.macho('ahakey-runtime-rust')
+        self.macho('ahakey-input-monitor', 0x01000007)
+        with self.assertRaisesRegex(ValueError, 'not a aarch64-apple-darwin'):
+            PACKAGER.stage_runtime(self.repo, self.binaries, self.stage, 'aarch64-apple-darwin', 'v0.1.0', self.info)
+        self.assertFalse(self.stage.exists())
+        with self.assertRaises(ValueError):
+            PACKAGER.package_runtime(self.repo, self.binaries, self.repo / 'dist',
+                                     'aarch64-apple-darwin', '../outside', self.info)
+
+        self.macho('ahakey-input-monitor')
         PACKAGER.stage_runtime(self.repo, self.binaries, self.stage, 'aarch64-apple-darwin', 'v0.1.0', self.info)
         self.assertEqual({file.name for file in self.stage.iterdir()},
                          {'ahakey-runtime-rust', 'ahakey-input-monitor', 'LICENSE', 'README.txt'})
@@ -65,16 +73,6 @@ class ReleasePackages(unittest.TestCase):
         binary.write_bytes(data)
         with self.assertRaisesRegex(ValueError, 'not a x86_64-pc-windows-msvc'):
             PACKAGER.check_architecture(binary, 'x86_64-pc-windows-msvc')
-
-    def test_wrong_helper_and_unsafe_label_block_packaging(self):
-        self.macho('ahakey-runtime-rust')
-        self.macho('ahakey-input-monitor', 0x01000007)
-        with self.assertRaisesRegex(ValueError, 'not a aarch64-apple-darwin'):
-            PACKAGER.stage_runtime(self.repo, self.binaries, self.stage, 'aarch64-apple-darwin', 'v0.1.0', self.info)
-        self.assertFalse(self.stage.exists())
-        with self.assertRaises(ValueError):
-            PACKAGER.package_runtime(self.repo, self.binaries, self.repo / 'dist',
-                                     'aarch64-apple-darwin', '../outside', self.info)
 
     def test_automatic_notes_use_only_the_tagged_versions_commit_range(self):
         def git(*arguments):
