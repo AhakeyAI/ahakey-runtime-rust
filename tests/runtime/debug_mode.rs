@@ -96,7 +96,7 @@ async fn run(debug: bool, file: bool, env: Option<&str>) -> (String, String) {
 }
 
 #[tokio::test]
-async fn diagnostics_follow_build_default_and_do_not_log_ipc_secrets() {
+async fn diagnostic_output_respects_privacy_and_existing_files() {
     let (default, _) = run(false, false, None).await;
     assert_eq!(default.contains("\"event\""), cfg!(debug_assertions));
     let (quiet, _) = run(false, false, Some("0")).await;
@@ -122,10 +122,7 @@ async fn diagnostics_follow_build_default_and_do_not_log_ipc_secrets() {
             assert!(!stderr.contains("\"event\""));
         }
     }
-}
 
-#[tokio::test]
-async fn refuses_to_overwrite_an_existing_log_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("existing.json");
     std::fs::write(&path, "preserve me").unwrap();

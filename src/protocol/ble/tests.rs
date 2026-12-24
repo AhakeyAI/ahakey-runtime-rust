@@ -155,108 +155,109 @@ async fn finish(runtime: Arc<Runtime>, task: tokio::task::JoinHandle<()>) {
 }
 
 #[tokio::test]
-async fn later_devices_are_discovered_without_replacing_workers_or_reconnecting_user_disconnects() {
-    let (_dir, runtime, sender, metrics, _, task) = setup(None, None, Duration::from_secs(2)).await;
-    sender.send(ScanResult::Devices(vec!["b"])).unwrap();
-    wait(&runtime, |s| ready(s, "b")).await;
-    let original = runtime.configuration("b").await.unwrap().base_token;
-    sender
-        .send(ScanResult::Devices(vec!["a", "b", "a"]))
-        .unwrap();
-    runtime.request_device_scan().await.unwrap();
-    let snapshot = wait(&runtime, |s| ready(s, "a") && ready(s, "b")).await;
-    assert_eq!(snapshot["devices"].as_array().unwrap().len(), 2);
-    assert_eq!(snapshot["devices"][0]["workMode"], 0);
-    assert_eq!(snapshot["devices"][1]["workMode"], 2);
-    assert_eq!(metrics.lock().unwrap()["b"].connections, 1);
-    assert_eq!(
-        runtime.configuration("b").await.unwrap().base_token,
-        original
-    );
-    runtime.connect("b", false).await.unwrap();
-    wait(&runtime, |s| {
-        s["devices"][1]["connectionState"] == "disconnected"
-    })
-    .await;
-    let stops = runtime.subscribe().await.0["discovery"]["lastScanAtMs"].clone();
-    sender.send(ScanResult::Devices(vec!["b", "a"])).unwrap();
-    runtime.request_device_scan().await.unwrap();
-    let snapshot = wait(&runtime, |s| {
-        s["discovery"]["status"] == "waiting" && s["discovery"]["lastScanAtMs"] != stops
-    })
-    .await;
-    assert_eq!(snapshot["devices"][1]["connectionState"], "disconnected");
-    assert_eq!(metrics.lock().unwrap()["b"].connections, 1);
-    finish(runtime, task).await;
-}
-
-#[tokio::test]
-async fn scan_failure_retains_device_facts_and_recovery_never_rebinds_hooks() {
-    let (_dir, runtime, sender, _, _, task) = setup(None, None, Duration::from_secs(2)).await;
-    sender.send(ScanResult::Devices(vec!["b"])).unwrap();
-    wait(&runtime, |s| ready(s, "b")).await;
-    runtime
-        .configure_hooks(Preferences {
-            enabled: true,
-            device_id: Some("b".into()),
-            ..Default::default()
+async fn discovery_preserves_device_choices_across_scans_and_failures() {
+    {
+        let (_dir, runtime, sender, metrics, _, task) =
+            setup(None, None, Duration::from_secs(2)).await;
+        sender.send(ScanResult::Devices(vec!["b"])).unwrap();
+        wait(&runtime, |s| ready(s, "b")).await;
+        let original = runtime.configuration("b").await.unwrap().base_token;
+        sender
+            .send(ScanResult::Devices(vec!["a", "b", "a"]))
+            .unwrap();
+        runtime.request_device_scan().await.unwrap();
+        let snapshot = wait(&runtime, |s| ready(s, "a") && ready(s, "b")).await;
+        assert_eq!(snapshot["devices"].as_array().unwrap().len(), 2);
+        assert_eq!(snapshot["devices"][0]["workMode"], 0);
+        assert_eq!(snapshot["devices"][1]["workMode"], 2);
+        assert_eq!(metrics.lock().unwrap()["b"].connections, 1);
+        assert_eq!(
+            runtime.configuration("b").await.unwrap().base_token,
+            original
+        );
+        runtime.connect("b", false).await.unwrap();
+        wait(&runtime, |s| {
+            s["devices"][1]["connectionState"] == "disconnected"
         })
-        .await
-        .unwrap();
-    sender.send(ScanResult::Failure).unwrap();
-    runtime.request_device_scan().await.unwrap();
-    let failed = wait(&runtime, |s| s["discovery"]["status"] == "error").await;
-    assert!(ready(&failed, "b"));
-    assert_eq!(failed["discovery"]["errorCode"], "BLUETOOTH_UNAVAILABLE");
-    sender.send(ScanResult::Devices(vec!["a", "b"])).unwrap();
-    runtime.request_device_scan().await.unwrap();
-    let recovered = wait(&runtime, |s| {
-        ready(s, "a") && s["discovery"]["status"] == "waiting"
-    })
-    .await;
-    assert!(recovered["discovery"]["errorCode"].is_null());
-    assert_eq!(recovered["hooks"]["preferences"]["deviceId"], "b");
-    assert_eq!(recovered["hooks"]["preferences"]["enabled"], true);
-    finish(runtime, task).await;
+        .await;
+        let stops = runtime.subscribe().await.0["discovery"]["lastScanAtMs"].clone();
+        sender.send(ScanResult::Devices(vec!["b", "a"])).unwrap();
+        runtime.request_device_scan().await.unwrap();
+        let snapshot = wait(&runtime, |s| {
+            s["discovery"]["status"] == "waiting" && s["discovery"]["lastScanAtMs"] != stops
+        })
+        .await;
+        assert_eq!(snapshot["devices"][1]["connectionState"], "disconnected");
+        assert_eq!(metrics.lock().unwrap()["b"].connections, 1);
+        finish(runtime, task).await;
+    }
+
+    {
+        let (_dir, runtime, sender, _, _, task) = setup(None, None, Duration::from_secs(2)).await;
+        sender.send(ScanResult::Devices(vec!["b"])).unwrap();
+        wait(&runtime, |s| ready(s, "b")).await;
+        runtime
+            .configure_hooks(Preferences {
+                enabled: true,
+                device_id: Some("b".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        sender.send(ScanResult::Failure).unwrap();
+        runtime.request_device_scan().await.unwrap();
+        let failed = wait(&runtime, |s| s["discovery"]["status"] == "error").await;
+        assert!(ready(&failed, "b"));
+        assert_eq!(failed["discovery"]["errorCode"], "BLUETOOTH_UNAVAILABLE");
+        sender.send(ScanResult::Devices(vec!["a", "b"])).unwrap();
+        runtime.request_device_scan().await.unwrap();
+        let recovered = wait(&runtime, |s| {
+            ready(s, "a") && s["discovery"]["status"] == "waiting"
+        })
+        .await;
+        assert!(recovered["discovery"]["errorCode"].is_null());
+        assert_eq!(recovered["hooks"]["preferences"]["deviceId"], "b");
+        assert_eq!(recovered["hooks"]["preferences"]["enabled"], true);
+        finish(runtime, task).await;
+    }
+
+    {
+        let (_dir, runtime, sender, metrics, stops, task) = setup(
+            Some("b"),
+            Some(Configuration::mock_defaults()),
+            Duration::from_secs(2),
+        )
+        .await;
+        sender
+            .send(ScanResult::Devices(vec!["a", "b", "b"]))
+            .unwrap();
+        let snapshot = wait(&runtime, |s| {
+            s["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["status"] == "completed")
+        })
+        .await;
+        assert_eq!(snapshot["devices"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot["devices"][0]["deviceId"], "b");
+        let writes = metrics.lock().unwrap()["b"].writes;
+        assert!(writes > 0);
+        assert!(!metrics.lock().unwrap().contains_key("a"));
+        let previous_scan = stops.load(Ordering::SeqCst);
+        sender.send(ScanResult::Devices(vec!["b", "a"])).unwrap();
+        runtime.request_device_scan().await.unwrap();
+        wait(&runtime, |s| {
+            s["discovery"]["status"] == "waiting" && stops.load(Ordering::SeqCst) > previous_scan
+        })
+        .await;
+        assert_eq!(metrics.lock().unwrap()["b"].writes, writes);
+        finish(runtime, task).await;
+    }
 }
 
 #[tokio::test]
-async fn explicit_cli_selection_initializes_only_that_device_once() {
-    let (_dir, runtime, sender, metrics, stops, task) = setup(
-        Some("b"),
-        Some(Configuration::mock_defaults()),
-        Duration::from_secs(2),
-    )
-    .await;
-    sender
-        .send(ScanResult::Devices(vec!["a", "b", "b"]))
-        .unwrap();
-    let snapshot = wait(&runtime, |s| {
-        s["operations"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|o| o["status"] == "completed")
-    })
-    .await;
-    assert_eq!(snapshot["devices"].as_array().unwrap().len(), 1);
-    assert_eq!(snapshot["devices"][0]["deviceId"], "b");
-    let writes = metrics.lock().unwrap()["b"].writes;
-    assert!(writes > 0);
-    assert!(!metrics.lock().unwrap().contains_key("a"));
-    let previous_scan = stops.load(Ordering::SeqCst);
-    sender.send(ScanResult::Devices(vec!["b", "a"])).unwrap();
-    runtime.request_device_scan().await.unwrap();
-    wait(&runtime, |s| {
-        s["discovery"]["status"] == "waiting" && stops.load(Ordering::SeqCst) > previous_scan
-    })
-    .await;
-    assert_eq!(metrics.lock().unwrap()["b"].writes, writes);
-    finish(runtime, task).await;
-}
-
-#[tokio::test]
-async fn timed_out_scan_is_stopped_and_retry_can_find_devices() {
+async fn discovery_stops_on_timeout_and_shutdown() {
     let (_dir, runtime, sender, _, stops, task) =
         setup(None, None, Duration::from_millis(30)).await;
     let failed = wait(&runtime, |s| s["discovery"]["status"] == "error").await;
@@ -266,10 +267,7 @@ async fn timed_out_scan_is_stopped_and_retry_can_find_devices() {
     runtime.request_device_scan().await.unwrap();
     wait(&runtime, |s| ready(s, "a")).await;
     finish(runtime, task).await;
-}
 
-#[tokio::test]
-async fn shutdown_cancels_active_discovery_without_waiting_for_scan_deadline() {
     let (_dir, runtime, _sender, _, stops, task) = setup(None, None, Duration::from_secs(60)).await;
     finish(runtime, task).await;
     assert_eq!(stops.load(Ordering::SeqCst), 1);
