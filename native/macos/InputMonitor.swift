@@ -16,7 +16,9 @@ final class InputMonitor {
     private var identities: [String: String] = [:]
     private var pressed: [String: [UInt32: UInt64]] = [:]
     private var lastState: Data?
-    private var requested = false
+    // The Studio supervisor supplies its own file-drag guide. Standalone
+    // deployments still need the first-use macOS prompt.
+    private var shouldRequestAccess = ProcessInfo.processInfo.environment["AHAKEY_STUDIO_PERMISSION_GUIDE"] != "1"
     private var timebase = mach_timebase_info_data_t()
     init(journal: URL?) {
         fnBridge = HIDFunctionKeyBridge(journal: journal)
@@ -131,8 +133,8 @@ final class InputMonitor {
             close()
             let unknown = access == kIOHIDAccessTypeUnknown
             state(unknown ? "permissionRequired" : "permissionDenied", unknown ? "notDetermined" : "denied")
-            if unknown && !requested {
-                requested = true
+            if unknown && shouldRequestAccess {
+                shouldRequestAccess = false
                 _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
             }
             return

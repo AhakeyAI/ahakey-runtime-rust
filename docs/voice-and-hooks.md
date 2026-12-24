@@ -4,6 +4,10 @@
 
 ## 语音
 
+macOS 的 Studio 后台通过 `AHAKEY_STUDIO_PERMISSION_GUIDE=1` 启用拖拽授权。输入监控和用于粘贴的辅助功能都由用户在系统设置中为对应的 `ahakey-runtime-supervisor` 开启。麦克风和语音识别保留系统弹窗。独立运行时仍使用原有授权请求。
+
+未启用输入观察时，后台只通过 `IOHIDCheckAccess` 查询权限，不打开输入设备。`input.permission` 表示系统授权，`input.status` 仍为 `disabled`。开启观察后由输入组件报告状态。辅助功能以语音组件返回的 `voice.accessibility` 为准。`voice.permissionRevision` 仅在收到原生权限回报时递增，发出刷新请求不算确认。客户端在同一 Runtime 实例内比较版本，重连后重新取基线。跟随前台终端需要单独授予 Studio 主应用辅助功能权限。
+
 Runtime 管理 `AhaKey Speech.app`，Swift 使用 AVAudioEngine 与 Apple Speech；录音不经过 WebView。
 `ahakey-input-monitor` 的所选输入设备 F18（usage 109）按下/松开触发录音。支持 combined、hold 和 toggle。新安装默认 combined，已保存的 hold/toggle 保持原选择。
 输入监听只观察，不拦截系统按键。使用 Studio 录音时，Voice 键应是独立 F18，未同时绑定其他听写应用。

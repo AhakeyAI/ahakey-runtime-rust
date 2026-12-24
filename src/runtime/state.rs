@@ -146,6 +146,20 @@ impl Runtime {
             "input": state.input, "voice": state.voice.view, "ahatype": state.ahatype, "hooks": state.hooks, "discovery": state.device_scan});
         (snapshot, receiver)
     }
+    // Permission-only observations must not attach a keyboard, reset approval
+    // bindings, or interrupt a voice session as an input disconnection would.
+    #[cfg(target_os = "macos")]
+    pub(crate) async fn report_input_permission(&self, permission: &str) {
+        let mut state = self.state.lock().await;
+        if !state.stopping
+            && state.input.status == "disabled"
+            && state.input.permission != permission
+        {
+            state.input.permission = permission.into();
+            let view = json!(state.input);
+            state.emit("input.changed", view);
+        }
+    }
     pub async fn input_message(self: &std::sync::Arc<Self>, message: crate::input::InputMessage) {
         use crate::input::InputMessage;
         let mut state = self.state.lock().await;

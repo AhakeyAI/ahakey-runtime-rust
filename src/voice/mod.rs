@@ -108,6 +108,9 @@ pub struct View {
     pub microphone: String,
     pub speech: String,
     pub accessibility: bool,
+    /// Advances only when the native helper reports a permission sample.
+    #[serde(default)]
+    pub permission_revision: u64,
     pub output: Option<String>,
     pub supported_triggers: Vec<Trigger>,
     pub press_pending: bool,
@@ -170,6 +173,7 @@ impl Controller {
                 microphone: "unknown".into(),
                 speech: "unknown".into(),
                 accessibility: false,
+                permission_revision: 0,
                 output: None,
                 supported_triggers: vec![Trigger::Combined, Trigger::Hold, Trigger::Toggle],
                 press_pending: false,
@@ -442,6 +446,7 @@ impl Controller {
             return;
         }
         if event["type"] == "permissions" {
+            self.view.permission_revision = self.view.permission_revision.wrapping_add(1);
             self.view.available = true;
             self.use_configured_trigger = event["useConfiguredTrigger"] == true;
             self.view.supports_processed_text =
@@ -608,6 +613,19 @@ mod tests {
         c.sender = Some(tx);
         c.native_event(json!({"type":"permissions", "microphone":"granted", "speech":"granted", "accessibility":true}));
         (c, rx)
+    }
+    #[test]
+    fn only_native_permission_reports_advance_the_revision() {
+        let (mut c, _rx) = controller();
+        let before = c.view.permission_revision;
+        c.send(json!({"command":"refresh"})).unwrap();
+        c.native_event(json!({"type":"unknown"}));
+        assert_eq!(c.view.permission_revision, before);
+        for (i, granted) in [true, false].into_iter().enumerate() {
+            c.native_event(json!({"type":"permissions","accessibility":granted}));
+            assert_eq!(c.view.permission_revision, before + i as u64 + 1);
+            assert_eq!(c.view.accessibility, granted);
+        }
     }
     fn key(id: &str, pressed: bool) -> crate::input::KeyEvent {
         crate::input::KeyEvent {

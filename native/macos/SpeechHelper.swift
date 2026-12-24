@@ -42,8 +42,12 @@ final class SpeechHelper {
         AVCaptureDevice.requestAccess(for: .audio) { _ in
             SFSpeechRecognizer.requestAuthorization { _ in
                 DispatchQueue.main.async {
-                    let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-                    _ = AXIsProcessTrustedWithOptions(options)
+                    // Managed Studio asks for Accessibility separately, using
+                    // the supervisor's file URL in the system permission list.
+                    if ProcessInfo.processInfo.environment["AHAKEY_STUDIO_PERMISSION_GUIDE"] != "1" {
+                        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+                        _ = AXIsProcessTrustedWithOptions(options)
+                    }
                     self.permissions()
                 }
             }
