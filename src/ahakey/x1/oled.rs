@@ -228,145 +228,35 @@ mod tests {
         steps
     }
     #[tokio::test]
-    async fn guarded_upload_rejects_external_changes_before_begin_even_if_asset_matches() {
-        let target = Target::ModeDefault { mode: 2 };
-        let baseline = crate::oled::Baseline {
-            profile: PROFILE.into(),
-            entry: Entry {
-                target: target.clone(),
-                valid: false,
-                write_state: "empty".into(),
-                frame_count: 0,
-                byte_length: 0,
-                crc32: 0,
-                max_frames: 8,
-            },
-        };
-        let asset = Prepared {
-            info: Resource {
-                resource_id: "a".repeat(64),
-                width: 160,
-                height: 80,
-                frame_count: 1,
-                interval_ms: 100,
-                byte_length: FRAME_BYTES,
-                crc32: 42,
-            },
-            bytes: vec![0; FRAME_BYTES],
-        };
-        let mut steps = probe();
-        steps.extend(metadata_script(8, true, 42));
-        let mut io = Script(steps.into());
-        let (_, pause) = watch::channel(false);
-        let (progress, _) = mpsc::channel(4);
-        let error =
-            upload_with_baseline(&mut io, &target, &asset, pause, progress, Some(&baseline))
-                .await
-                .unwrap_err();
-        assert_eq!(error.0, "OLED_CONFLICT");
-        assert!(io.0.is_empty());
-    }
-    #[tokio::test]
-    async fn catalog_versions_do_not_gate_captured_resource_metadata() {
-        let capture: serde_json::Value =
-            serde_json::from_str(include_str!("../../../tests/fixtures/x1-hw2-readback.json"))
-                .unwrap();
-        for identity in [
-            hex(capture["responses"]["aabb9fccdd"].as_str().unwrap()),
-            frame(0x9f, b"\0future-x1-firmware"),
-            frame(0x9f, &[0]),
-        ] {
-            let mut steps = vec![(frame(0x9f, &[]), identity)];
-            // Initial capability probe, followed by all 19 resource slots.
-            for entry in std::iter::once(0).chain(0..19) {
-                for selector in [2, 3] {
-                    let command = frame(0x88, &[selector, entry]);
-                    let encoded: String = command.iter().map(|b| format!("{b:02x}")).collect();
-                    let response = hex(capture["responses"][&encoded].as_str().unwrap());
-                    steps.push((command, response));
+    async fn resource_metadata_controls_guarded_upload_and_commit_recovery() {
+        {
+            let capture: serde_json::Value =
+                serde_json::from_str(include_str!("../../../tests/fixtures/x1-hw2-readback.json"))
+                    .unwrap();
+            for identity in [
+                hex(capture["responses"]["aabb9fccdd"].as_str().unwrap()),
+                frame(0x9f, b"\0future-x1-firmware"),
+                frame(0x9f, &[0]),
+            ] {
+                let mut steps = vec![(frame(0x9f, &[]), identity)];
+                // Initial capability probe, followed by all 19 resource slots.
+                for entry in std::iter::once(0).chain(0..19) {
+                    for selector in [2, 3] {
+                        let command = frame(0x88, &[selector, entry]);
+                        let encoded: String = command.iter().map(|b| format!("{b:02x}")).collect();
+                        let response = hex(capture["responses"][&encoded].as_str().unwrap());
+                        steps.push((command, response));
+                    }
                 }
+                let mut io = Script(steps.into());
+                let observed = state(&mut io).await.unwrap();
+                assert_eq!(observed.entries.len(), 19);
+                assert_eq!((observed.width, observed.height), (160, 80));
+                assert_eq!(observed.entries.iter().filter(|e| e.valid).count(), 2);
+                assert!(io.0.is_empty());
             }
-            let mut io = Script(steps.into());
-            let observed = state(&mut io).await.unwrap();
-            assert_eq!(observed.entries.len(), 19);
-            assert_eq!((observed.width, observed.height), (160, 80));
-            assert_eq!(observed.entries.iter().filter(|e| e.valid).count(), 2);
-            assert!(io.0.is_empty());
         }
-    }
-    #[tokio::test]
-    async fn remote_cp2_capture_upload_and_resume_after_uncertain_commit() {
-        let capture: serde_json::Value =
-            serde_json::from_str(include_str!("../../../tests/fixtures/x1-oled-cp2.json")).unwrap();
-        let crc = capture["crc32"].as_u64().unwrap() as u32;
-        let bytes = vec![0; FRAME_BYTES];
-        assert_eq!(crate::oled::crc32(&bytes), crc);
-        let asset = Prepared {
-            info: Resource {
-                resource_id: crate::oled::sha256(&bytes),
-                width: 160,
-                height: 80,
-                frame_count: 1,
-                interval_ms: 100,
-                byte_length: FRAME_BYTES,
-                crc32: crc,
-            },
-            bytes,
-        };
-        let mut steps = probe();
-        steps.extend(metadata_script(8, false, 0));
-        steps.push((hex(capture["begin"].as_str().unwrap()), frame(0x8a, &[0])));
-        for offset in (0..FRAME_BYTES).step_by(48) {
-            let mut request = hex(capture[if offset + 48 > FRAME_BYTES {
-                "lastChunk"
-            } else {
-                "firstChunk"
-            }]
-            .as_str()
-            .unwrap());
-            request[4..8].copy_from_slice(&(offset as u32).to_le_bytes());
-            steps.push((request, frame(0x8b, &[0])));
-        }
-        steps.push((hex(capture["commit"].as_str().unwrap()), frame(0x8c, &[0])));
-        steps.extend(metadata_script(8, true, crc));
-        let mut io = Script(steps.into());
-        let (_, pause) = watch::channel(false);
-        let (progress, mut updates) = mpsc::channel(128);
-        upload(
-            &mut io,
-            &Target::ModeDefault { mode: 2 },
-            &asset,
-            pause,
-            progress,
-        )
-        .await
-        .unwrap();
-        assert!(io.0.is_empty());
-        let mut last = 0.0;
-        while let Ok(value) = updates.try_recv() {
-            assert!(value > last && value < 1.0);
-            last = value;
-        }
-        assert_eq!(last, 0.99);
-        // Device already committed, but the client lost the ACK: only reads, no rewrite.
-        let mut steps = probe();
-        steps.extend(metadata_script(8, true, crc));
-        let mut io = Script(steps.into());
-        let (_, pause) = watch::channel(false);
-        let (progress, _) = mpsc::channel(128);
-        upload(
-            &mut io,
-            &Target::ModeDefault { mode: 2 },
-            &asset,
-            pause,
-            progress,
-        )
-        .await
-        .unwrap();
-        assert!(io.0.is_empty());
-    }
-    #[tokio::test]
-    async fn generic_metadata_ack_does_not_enable_resource_writes_for_any_catalog() {
+
         for identity in [
             frame(0x9f, &[&[0][..], CATALOG].concat()),
             frame(0x9f, b"\0future-x1-firmware"),
@@ -381,6 +271,117 @@ mod tests {
                 identify(&mut io).await.unwrap_err().0,
                 "UNSUPPORTED_CAPABILITY"
             );
+            assert!(io.0.is_empty());
+        }
+
+        {
+            let target = Target::ModeDefault { mode: 2 };
+            let baseline = crate::oled::Baseline {
+                profile: PROFILE.into(),
+                entry: Entry {
+                    target: target.clone(),
+                    valid: false,
+                    write_state: "empty".into(),
+                    frame_count: 0,
+                    byte_length: 0,
+                    crc32: 0,
+                    max_frames: 8,
+                },
+            };
+            let asset = Prepared {
+                info: Resource {
+                    resource_id: "a".repeat(64),
+                    width: 160,
+                    height: 80,
+                    frame_count: 1,
+                    interval_ms: 100,
+                    byte_length: FRAME_BYTES,
+                    crc32: 42,
+                },
+                bytes: vec![0; FRAME_BYTES],
+            };
+            let mut steps = probe();
+            steps.extend(metadata_script(8, true, 42));
+            let mut io = Script(steps.into());
+            let (_, pause) = watch::channel(false);
+            let (progress, _) = mpsc::channel(4);
+            let error =
+                upload_with_baseline(&mut io, &target, &asset, pause, progress, Some(&baseline))
+                    .await
+                    .unwrap_err();
+            assert_eq!(error.0, "OLED_CONFLICT");
+            assert!(io.0.is_empty());
+        }
+
+        {
+            let capture: serde_json::Value =
+                serde_json::from_str(include_str!("../../../tests/fixtures/x1-oled-cp2.json"))
+                    .unwrap();
+            let crc = capture["crc32"].as_u64().unwrap() as u32;
+            let bytes = vec![0; FRAME_BYTES];
+            assert_eq!(crate::oled::crc32(&bytes), crc);
+            let asset = Prepared {
+                info: Resource {
+                    resource_id: crate::oled::sha256(&bytes),
+                    width: 160,
+                    height: 80,
+                    frame_count: 1,
+                    interval_ms: 100,
+                    byte_length: FRAME_BYTES,
+                    crc32: crc,
+                },
+                bytes,
+            };
+            let mut steps = probe();
+            steps.extend(metadata_script(8, false, 0));
+            steps.push((hex(capture["begin"].as_str().unwrap()), frame(0x8a, &[0])));
+            for offset in (0..FRAME_BYTES).step_by(48) {
+                let mut request = hex(capture[if offset + 48 > FRAME_BYTES {
+                    "lastChunk"
+                } else {
+                    "firstChunk"
+                }]
+                .as_str()
+                .unwrap());
+                request[4..8].copy_from_slice(&(offset as u32).to_le_bytes());
+                steps.push((request, frame(0x8b, &[0])));
+            }
+            steps.push((hex(capture["commit"].as_str().unwrap()), frame(0x8c, &[0])));
+            steps.extend(metadata_script(8, true, crc));
+            let mut io = Script(steps.into());
+            let (_, pause) = watch::channel(false);
+            let (progress, mut updates) = mpsc::channel(128);
+            upload(
+                &mut io,
+                &Target::ModeDefault { mode: 2 },
+                &asset,
+                pause,
+                progress,
+            )
+            .await
+            .unwrap();
+            assert!(io.0.is_empty());
+            let mut last = 0.0;
+            while let Ok(value) = updates.try_recv() {
+                assert!(value > last && value < 1.0);
+                last = value;
+            }
+            assert_eq!(last, 0.99);
+            // Device already committed, but the client lost the ACK: only reads, no rewrite.
+            let mut steps = probe();
+            steps.extend(metadata_script(8, true, crc));
+            let mut io = Script(steps.into());
+            let (_, pause) = watch::channel(false);
+            let (progress, _) = mpsc::channel(128);
+            upload(
+                &mut io,
+                &Target::ModeDefault { mode: 2 },
+                &asset,
+                pause,
+                progress,
+            )
+            .await
+            .unwrap();
             assert!(io.0.is_empty());
         }
     }

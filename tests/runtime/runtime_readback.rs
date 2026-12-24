@@ -116,6 +116,15 @@ async fn state(runtime: &Runtime, wanted: &str) {
 }
 
 #[tokio::test]
+async fn atomic_readback_reservations_reconnect_and_release_on_cancel() {
+    readback_is_atomic_and_refreshes_after_reconnect_and_restart().await;
+
+    explicit_read_reserves_device_keeps_drafts_out_of_runtime_and_replaces_only_after_success()
+        .await;
+
+    cancellation_releases_a_blocked_read_for_the_next_write().await;
+}
+
 async fn readback_is_atomic_and_refreshes_after_reconnect_and_restart() {
     let directory = tempfile::tempdir().unwrap();
     let device = ReadableDevice::new();
@@ -247,7 +256,6 @@ async fn readback_is_atomic_and_refreshes_after_reconnect_and_restart() {
     restarted.shutdown().await;
 }
 
-#[tokio::test]
 async fn explicit_read_reserves_device_keeps_drafts_out_of_runtime_and_replaces_only_after_success()
 {
     let directory = tempfile::tempdir().unwrap();
@@ -319,103 +327,6 @@ async fn explicit_read_reserves_device_keeps_drafts_out_of_runtime_and_replaces_
     runtime.shutdown().await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn explicit_read_retries_at_most_three_and_keeps_failures_unknown() {
-    let directory = tempfile::tempdir().unwrap();
-    let device = ReadableDevice::new();
-    device.gate.add_permits(1);
-    let runtime = Runtime::open(directory.path().join("state.json"))
-        .await
-        .unwrap();
-    runtime
-        .register(device.clone_device(), None, false)
-        .await
-        .unwrap();
-    state(&runtime, "ready").await;
-    device
-        .failures
-        .lock()
-        .unwrap()
-        .extend(["CONFIGURATION_CHANGED"; 3]);
-    let request = runtime.read_configuration("readable-x1").await.unwrap();
-    let failed = wait_read(&runtime, "readable-x1", &request.request_id).await;
-    assert_eq!(failed.read.as_ref().unwrap().status, "failed");
-    assert_eq!(failed.read.unwrap().attempt, 3);
-    assert!(failed.readback.is_none());
-    assert_eq!(device.reads.load(Ordering::SeqCst), 4);
-    // Explicit retry after failure; a transport error causes reconnection before another read.
-    device.failures.lock().unwrap().push_back("DEVICE_TIMEOUT");
-    let request = runtime.read_configuration("readable-x1").await.unwrap();
-    let succeeded = wait_read(&runtime, "readable-x1", &request.request_id).await;
-    assert_eq!(succeeded.read.as_ref().unwrap().status, "completed");
-    assert_eq!(succeeded.read.unwrap().attempt, 2);
-    device
-        .failures
-        .lock()
-        .unwrap()
-        .push_back("UNSUPPORTED_CONFIGURATION");
-    let request = runtime.read_configuration("readable-x1").await.unwrap();
-    let unsupported = wait_read(&runtime, "readable-x1", &request.request_id).await;
-    assert_eq!(unsupported.read.as_ref().unwrap().status, "failed");
-    assert_eq!(unsupported.read.unwrap().attempt, 1);
-    assert_eq!(device.writes.load(Ordering::SeqCst), 0);
-    runtime.shutdown().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn cancellation_drains_the_inflight_reply_without_publishing_it() {
-    use tokio::time::{Duration, timeout};
-    let directory = tempfile::tempdir().unwrap();
-    let mut device = ReadableDevice::new();
-    device.cooperative = true;
-    device.gate.add_permits(1);
-    let runtime = Runtime::open(directory.path().join("state.json"))
-        .await
-        .unwrap();
-    runtime
-        .register(device.clone_device(), None, false)
-        .await
-        .unwrap();
-    state(&runtime, "ready").await;
-    let id = "readable-x1";
-    device.gate.forget_permits(1);
-    let request = runtime.read_configuration(id).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(1)).await;
-    let before = runtime.configuration(id).await.unwrap();
-    assert_eq!(before.read.unwrap().attempt, 1);
-    let cancel = runtime.cancel_read(id, &request.request_id);
-    tokio::pin!(cancel);
-    assert!(
-        timeout(Duration::from_millis(5), &mut cancel)
-            .await
-            .is_err()
-    );
-    assert_eq!(runtime.read_configuration(id).await.unwrap_err().0, "BUSY");
-    device.gate.add_permits(1);
-    assert!(
-        timeout(Duration::from_secs(1), cancel)
-            .await
-            .unwrap()
-            .unwrap()
-    );
-    let after = runtime.configuration(id).await.unwrap();
-    assert_eq!(after.read.unwrap().status, "cancelled");
-    assert_eq!(after.base_token, before.base_token);
-    assert!(after.readback.is_none() && after.configuration.is_none());
-    assert_eq!(device.reads.load(Ordering::SeqCst), 2);
-    let next = runtime.read_configuration(id).await.unwrap();
-    assert_eq!(
-        wait_read(&runtime, id, &next.request_id)
-            .await
-            .read
-            .unwrap()
-            .status,
-        "completed"
-    );
-    runtime.shutdown().await;
-}
-
-#[tokio::test]
 async fn cancellation_releases_a_blocked_read_for_the_next_write() {
     let directory = tempfile::tempdir().unwrap();
     let device = ReadableDevice::new();
@@ -492,4 +403,101 @@ async fn cancellation_releases_a_blocked_read_for_the_next_write() {
     .unwrap();
     device.gate.add_permits(1);
     runtime.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn readback_retry_limits_and_cancellation_drain() {
+    {
+        let directory = tempfile::tempdir().unwrap();
+        let device = ReadableDevice::new();
+        device.gate.add_permits(1);
+        let runtime = Runtime::open(directory.path().join("state.json"))
+            .await
+            .unwrap();
+        runtime
+            .register(device.clone_device(), None, false)
+            .await
+            .unwrap();
+        state(&runtime, "ready").await;
+        device
+            .failures
+            .lock()
+            .unwrap()
+            .extend(["CONFIGURATION_CHANGED"; 3]);
+        let request = runtime.read_configuration("readable-x1").await.unwrap();
+        let failed = wait_read(&runtime, "readable-x1", &request.request_id).await;
+        assert_eq!(failed.read.as_ref().unwrap().status, "failed");
+        assert_eq!(failed.read.unwrap().attempt, 3);
+        assert!(failed.readback.is_none());
+        assert_eq!(device.reads.load(Ordering::SeqCst), 4);
+        // Explicit retry after failure; a transport error causes reconnection before another read.
+        device.failures.lock().unwrap().push_back("DEVICE_TIMEOUT");
+        let request = runtime.read_configuration("readable-x1").await.unwrap();
+        let succeeded = wait_read(&runtime, "readable-x1", &request.request_id).await;
+        assert_eq!(succeeded.read.as_ref().unwrap().status, "completed");
+        assert_eq!(succeeded.read.unwrap().attempt, 2);
+        device
+            .failures
+            .lock()
+            .unwrap()
+            .push_back("UNSUPPORTED_CONFIGURATION");
+        let request = runtime.read_configuration("readable-x1").await.unwrap();
+        let unsupported = wait_read(&runtime, "readable-x1", &request.request_id).await;
+        assert_eq!(unsupported.read.as_ref().unwrap().status, "failed");
+        assert_eq!(unsupported.read.unwrap().attempt, 1);
+        assert_eq!(device.writes.load(Ordering::SeqCst), 0);
+        runtime.shutdown().await;
+    }
+
+    {
+        use tokio::time::{Duration, timeout};
+        let directory = tempfile::tempdir().unwrap();
+        let mut device = ReadableDevice::new();
+        device.cooperative = true;
+        device.gate.add_permits(1);
+        let runtime = Runtime::open(directory.path().join("state.json"))
+            .await
+            .unwrap();
+        runtime
+            .register(device.clone_device(), None, false)
+            .await
+            .unwrap();
+        state(&runtime, "ready").await;
+        let id = "readable-x1";
+        device.gate.forget_permits(1);
+        let request = runtime.read_configuration(id).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let before = runtime.configuration(id).await.unwrap();
+        assert_eq!(before.read.unwrap().attempt, 1);
+        let cancel = runtime.cancel_read(id, &request.request_id);
+        tokio::pin!(cancel);
+        assert!(
+            timeout(Duration::from_millis(5), &mut cancel)
+                .await
+                .is_err()
+        );
+        assert_eq!(runtime.read_configuration(id).await.unwrap_err().0, "BUSY");
+        device.gate.add_permits(1);
+        assert!(
+            timeout(Duration::from_secs(1), cancel)
+                .await
+                .unwrap()
+                .unwrap()
+        );
+        let after = runtime.configuration(id).await.unwrap();
+        assert_eq!(after.read.unwrap().status, "cancelled");
+        assert_eq!(after.base_token, before.base_token);
+        assert!(after.readback.is_none() && after.configuration.is_none());
+        assert_eq!(device.reads.load(Ordering::SeqCst), 2);
+        let next = runtime.read_configuration(id).await.unwrap();
+        assert_eq!(
+            wait_read(&runtime, id, &next.request_id)
+                .await
+                .read
+                .unwrap()
+                .status,
+            "completed"
+        );
+        runtime.shutdown().await;
+    }
 }

@@ -215,65 +215,154 @@ async fn submit(runtime: &Runtime, request: &Edit) -> Operation {
     settle(runtime, &request.operation_id).await
 }
 #[tokio::test]
-async fn batch_receipts_are_durable_and_deduplicated() {
-    let (dir, runtime, state, request) = setup().await;
-    let op = submit(&runtime, &request).await;
-    assert_eq!(op.status, "completed");
-    assert_eq!(op.oled_receipts.len(), 3);
-    assert_eq!(state.lock().unwrap().writes, vec![9, 10, 11]);
-    assert_eq!(
-        runtime.edit_oled(request.clone()).await.unwrap().status,
-        "completed"
-    );
-    assert_eq!(state.lock().unwrap().writes.len(), 3);
-    runtime.shutdown().await;
-    drop(runtime);
-    let reopened = Runtime::open(dir.path().join("state.json")).await.unwrap();
-    assert_eq!(
-        reopened
-            .operation(&request.operation_id)
-            .await
-            .unwrap()
-            .oled_receipts
-            .len(),
-        3
-    );
-    reopened.shutdown().await;
-}
-#[tokio::test]
-async fn all_targets_are_checked_before_first_write_and_review_is_rechecked() {
-    let (_dir, runtime, state, mut request) = setup().await;
+async fn oled_batch_preflight_scope_and_durable_receipts() {
     {
-        let mut s = state.lock().unwrap();
-        s.entries[2].write_state = "invalid".into();
+        let (dir, runtime, state, request) = setup().await;
+        let op = submit(&runtime, &request).await;
+        assert_eq!(op.status, "completed");
+        assert_eq!(op.oled_receipts.len(), 3);
+        assert_eq!(state.lock().unwrap().writes, vec![9, 10, 11]);
+        assert_eq!(
+            runtime.edit_oled(request.clone()).await.unwrap().status,
+            "completed"
+        );
+        assert_eq!(state.lock().unwrap().writes.len(), 3);
+        runtime.shutdown().await;
+        drop(runtime);
+        let reopened = Runtime::open(dir.path().join("state.json")).await.unwrap();
+        assert_eq!(
+            reopened
+                .operation(&request.operation_id)
+                .await
+                .unwrap()
+                .oled_receipts
+                .len(),
+            3
+        );
+        reopened.shutdown().await;
     }
-    let op = submit(&runtime, &request).await;
-    assert_eq!(op.error_code.as_deref(), Some("OLED_CONFLICT"));
-    assert_eq!(op.effect, "none");
-    assert!(state.lock().unwrap().writes.is_empty());
-    request.operation_id = "reviewed".into();
-    request.items[2].baseline = op.oled_conflict.unwrap().current[0].clone();
-    state.lock().unwrap().entries[2].write_state = "empty".into();
-    assert_eq!(
-        submit(&runtime, &request).await.error_code.as_deref(),
-        Some("OLED_CONFLICT")
-    );
-    assert!(state.lock().unwrap().writes.is_empty());
-    runtime.shutdown().await;
+
+    {
+        let (_dir, runtime, state, mut request) = setup().await;
+        {
+            let mut s = state.lock().unwrap();
+            s.entries[2].write_state = "invalid".into();
+        }
+        let op = submit(&runtime, &request).await;
+        assert_eq!(op.error_code.as_deref(), Some("OLED_CONFLICT"));
+        assert_eq!(op.effect, "none");
+        assert!(state.lock().unwrap().writes.is_empty());
+        request.operation_id = "reviewed".into();
+        request.items[2].baseline = op.oled_conflict.unwrap().current[0].clone();
+        state.lock().unwrap().entries[2].write_state = "empty".into();
+        assert_eq!(
+            submit(&runtime, &request).await.error_code.as_deref(),
+            Some("OLED_CONFLICT")
+        );
+        assert!(state.lock().unwrap().writes.is_empty());
+        runtime.shutdown().await;
+    }
+
+    {
+        let (_dir, runtime, state, request) = setup().await;
+        state.lock().unwrap().race = Some(9);
+        let op = submit(&runtime, &request).await;
+        assert_eq!(op.error_code.as_deref(), Some("OLED_CONFLICT"));
+        assert_eq!(op.effect, "none");
+        assert!(op.oled_conflict.is_some());
+        assert!(state.lock().unwrap().writes.is_empty());
+        runtime.shutdown().await;
+    }
+
+    {
+        let (_dir, runtime, state, request) = setup().await;
+        state.lock().unwrap().wrong_receipt = true;
+        let op = submit(&runtime, &request).await;
+        assert_eq!(op.error_code.as_deref(), Some("RESOURCE_VERIFY_FAILED"));
+        assert!(op.oled_receipts.is_empty());
+        assert_eq!(op.effect, "unknown");
+        runtime.shutdown().await;
+    }
+
+    {
+        let (_dir, runtime, state, request) = setup().await;
+        let mut empty = request.clone();
+        empty.items.clear();
+        let mut duplicate = request.clone();
+        duplicate.items.push(duplicate.items[0].clone());
+        let mut mixed = request.clone();
+        mixed.items[1].target = Target::ModeState {
+            mode: 3,
+            state: ScreenState::Waiting,
+        };
+        mixed.items[1].baseline.entry.target = mixed.items[1].target.clone();
+        let mut wrong = request.clone();
+        wrong.items[0].baseline.entry.target = target(1);
+        let mut profile = request.clone();
+        profile.items[0].baseline.profile.clear();
+        for req in [empty, duplicate, mixed, wrong, profile] {
+            assert_eq!(
+                runtime.edit_oled(req).await.unwrap_err().0,
+                "INVALID_PARAMS"
+            );
+        }
+        assert!(state.lock().unwrap().writes.is_empty());
+        runtime.shutdown().await;
+    }
+
+    {
+        let (dir, runtime, state, request) = setup().await;
+        state.lock().unwrap().fail = Some(10);
+        assert_eq!(submit(&runtime, &request).await.oled_receipts.len(), 1);
+        runtime.shutdown().await;
+        drop(runtime);
+        let journal = dir.path().join("state.json");
+        let reopened = Runtime::open(journal.clone()).await.unwrap();
+        assert_eq!(
+            reopened
+                .operation(&request.operation_id)
+                .await
+                .unwrap()
+                .oled_receipts
+                .len(),
+            1
+        );
+        reopened
+            .register(
+                AhaKey {
+                    device_id: "screen".into(),
+                    name: "X1".into(),
+                    hardware: Box::new(Keyboard {
+                        state: state.clone(),
+                        journal,
+                    }),
+                },
+                None,
+                true,
+            )
+            .await
+            .unwrap();
+        ready(&reopened).await;
+        assert_eq!(
+            state.lock().unwrap().writes,
+            vec![9, 10],
+            "restart must not replay writes"
+        );
+        reopened
+            .resume_operation(&request.operation_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            settle(&reopened, &request.operation_id).await.status,
+            "completed"
+        );
+        assert_eq!(state.lock().unwrap().writes, vec![9, 10, 10, 11]);
+        reopened.shutdown().await;
+    }
 }
-#[tokio::test]
-async fn transport_rechecks_target_after_batch_preflight() {
-    let (_dir, runtime, state, request) = setup().await;
-    state.lock().unwrap().race = Some(9);
-    let op = submit(&runtime, &request).await;
-    assert_eq!(op.error_code.as_deref(), Some("OLED_CONFLICT"));
-    assert_eq!(op.effect, "none");
-    assert!(op.oled_conflict.is_some());
-    assert!(state.lock().unwrap().writes.is_empty());
-    runtime.shutdown().await;
-}
+
 #[tokio::test(start_paused = true)]
-async fn partial_failure_preserves_receipts_and_resume_skips_confirmed_slots() {
+async fn oled_resume_rechecks_confirmed_targets_and_skips_completed_writes() {
     let (_dir, runtime, state, request) = setup().await;
     state.lock().unwrap().fail = Some(10);
     let op = submit(&runtime, &request).await;
@@ -289,9 +378,7 @@ async fn partial_failure_preserves_receipts_and_resume_skips_confirmed_slots() {
     assert_eq!(done.oled_receipts.len(), 3);
     assert_eq!(state.lock().unwrap().writes, vec![9, 10, 10, 11]);
     runtime.shutdown().await;
-}
-#[tokio::test(start_paused = true)]
-async fn lost_commit_ack_is_verified_without_rewriting_on_resume() {
+
     let (_dir, runtime, state, request) = setup().await;
     {
         let mut s = state.lock().unwrap();
@@ -310,9 +397,7 @@ async fn lost_commit_ack_is_verified_without_rewriting_on_resume() {
     );
     assert_eq!(state.lock().unwrap().writes, vec![9, 10, 11]);
     runtime.shutdown().await;
-}
-#[tokio::test(start_paused = true)]
-async fn externally_changed_confirmed_slot_blocks_resume_before_any_more_writes() {
+
     let (_dir, runtime, state, request) = setup().await;
     state.lock().unwrap().fail = Some(10);
     assert_eq!(submit(&runtime, &request).await.oled_receipts.len(), 1);
@@ -327,20 +412,7 @@ async fn externally_changed_confirmed_slot_blocks_resume_before_any_more_writes(
     assert_eq!(op.oled_receipts.len(), 1);
     assert_eq!(state.lock().unwrap().writes, vec![9, 10]);
     runtime.shutdown().await;
-}
-#[tokio::test]
-async fn mismatched_readback_never_produces_a_receipt() {
-    let (_dir, runtime, state, request) = setup().await;
-    state.lock().unwrap().wrong_receipt = true;
-    let op = submit(&runtime, &request).await;
-    assert_eq!(op.error_code.as_deref(), Some("RESOURCE_VERIFY_FAILED"));
-    assert!(op.oled_receipts.is_empty());
-    assert_eq!(op.effect, "unknown");
-    runtime.shutdown().await;
-}
 
-#[tokio::test(start_paused = true)]
-async fn confirmed_resume_targets_are_rechecked_before_receipting_noop() {
     let (_dir, runtime, state, request) = setup().await;
     state.lock().unwrap().fail = Some(10);
     assert_eq!(submit(&runtime, &request).await.oled_receipts.len(), 1);
@@ -354,82 +426,4 @@ async fn confirmed_resume_targets_are_rechecked_before_receipting_noop() {
     assert_eq!(op.error_code.as_deref(), Some("OLED_CONFLICT"));
     assert_eq!(state.lock().unwrap().writes, vec![9, 10]);
     runtime.shutdown().await;
-}
-
-#[tokio::test]
-async fn invalid_scope_duplicates_and_mismatched_baselines_never_start_hardware() {
-    let (_dir, runtime, state, request) = setup().await;
-    let mut empty = request.clone();
-    empty.items.clear();
-    let mut duplicate = request.clone();
-    duplicate.items.push(duplicate.items[0].clone());
-    let mut mixed = request.clone();
-    mixed.items[1].target = Target::ModeState {
-        mode: 3,
-        state: ScreenState::Waiting,
-    };
-    mixed.items[1].baseline.entry.target = mixed.items[1].target.clone();
-    let mut wrong = request.clone();
-    wrong.items[0].baseline.entry.target = target(1);
-    let mut profile = request.clone();
-    profile.items[0].baseline.profile.clear();
-    for req in [empty, duplicate, mixed, wrong, profile] {
-        assert_eq!(
-            runtime.edit_oled(req).await.unwrap_err().0,
-            "INVALID_PARAMS"
-        );
-    }
-    assert!(state.lock().unwrap().writes.is_empty());
-    runtime.shutdown().await;
-}
-
-#[tokio::test]
-async fn restart_preserves_partial_receipts_and_resumes_only_unconfirmed_slots() {
-    let (dir, runtime, state, request) = setup().await;
-    state.lock().unwrap().fail = Some(10);
-    assert_eq!(submit(&runtime, &request).await.oled_receipts.len(), 1);
-    runtime.shutdown().await;
-    drop(runtime);
-    let journal = dir.path().join("state.json");
-    let reopened = Runtime::open(journal.clone()).await.unwrap();
-    assert_eq!(
-        reopened
-            .operation(&request.operation_id)
-            .await
-            .unwrap()
-            .oled_receipts
-            .len(),
-        1
-    );
-    reopened
-        .register(
-            AhaKey {
-                device_id: "screen".into(),
-                name: "X1".into(),
-                hardware: Box::new(Keyboard {
-                    state: state.clone(),
-                    journal,
-                }),
-            },
-            None,
-            true,
-        )
-        .await
-        .unwrap();
-    ready(&reopened).await;
-    assert_eq!(
-        state.lock().unwrap().writes,
-        vec![9, 10],
-        "restart must not replay writes"
-    );
-    reopened
-        .resume_operation(&request.operation_id)
-        .await
-        .unwrap();
-    assert_eq!(
-        settle(&reopened, &request.operation_id).await.status,
-        "completed"
-    );
-    assert_eq!(state.lock().unwrap().writes, vec![9, 10, 10, 11]);
-    reopened.shutdown().await;
 }

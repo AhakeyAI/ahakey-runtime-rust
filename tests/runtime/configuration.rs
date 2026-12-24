@@ -76,114 +76,111 @@ impl Hardware for DelayedNotification {
 }
 
 #[tokio::test]
-async fn concurrent_admission_is_atomic_and_canonical_retries_are_idempotent() {
-    let (_directory, runtime) = setup(Box::<MockX1>::default(), true, None).await;
-    let token = runtime.configuration("test-x1").await.unwrap().base_token;
-    let one = apply(&token, "one");
-    let two = apply(&token, "two");
-    let (a, b) = tokio::join!(runtime.apply(one.clone()), runtime.apply(two));
-    assert!(a.is_ok());
-    assert_eq!(b.unwrap_err().0, "BUSY");
-    let mut reordered = one.clone();
-    reordered.changes.modes[0].keys.reverse();
-    reordered.changes.modes[0].lights.reverse();
-    assert!(runtime.apply(reordered).await.is_ok());
-    assert_eq!(
-        runtime.connect("test-x1", false).await.unwrap_err().0,
-        "BUSY"
-    );
-    assert_eq!(terminal(&runtime, "one").await.status, "completed");
-    runtime.connect("test-x1", false).await.unwrap();
-    until(&runtime, |s| {
-        s["devices"][0]["connectionState"] == "disconnected"
-    })
-    .await;
-    let disconnected = runtime.configuration("test-x1").await.unwrap();
-    assert!(disconnected.configuration.is_none());
-    assert_ne!(disconnected.base_token, token);
-    runtime.connect("test-x1", true).await.unwrap();
-    ready(&runtime).await;
-    assert!(
-        runtime
-            .configuration("test-x1")
-            .await
-            .unwrap()
-            .configuration
-            .is_none()
-    );
-    runtime.shutdown().await;
-}
+async fn configuration_admission_rechecks_baselines_and_prevents_replay() {
+    {
+        let (_directory, runtime) = setup(Box::<MockX1>::default(), true, None).await;
+        let token = runtime.configuration("test-x1").await.unwrap().base_token;
+        let one = apply(&token, "one");
+        let two = apply(&token, "two");
+        let (a, b) = tokio::join!(runtime.apply(one.clone()), runtime.apply(two));
+        assert!(a.is_ok());
+        assert_eq!(b.unwrap_err().0, "BUSY");
+        let mut reordered = one.clone();
+        reordered.changes.modes[0].keys.reverse();
+        reordered.changes.modes[0].lights.reverse();
+        assert!(runtime.apply(reordered).await.is_ok());
+        assert_eq!(
+            runtime.connect("test-x1", false).await.unwrap_err().0,
+            "BUSY"
+        );
+        assert_eq!(terminal(&runtime, "one").await.status, "completed");
+        runtime.connect("test-x1", false).await.unwrap();
+        until(&runtime, |s| {
+            s["devices"][0]["connectionState"] == "disconnected"
+        })
+        .await;
+        let disconnected = runtime.configuration("test-x1").await.unwrap();
+        assert!(disconnected.configuration.is_none());
+        assert_ne!(disconnected.base_token, token);
+        runtime.connect("test-x1", true).await.unwrap();
+        ready(&runtime).await;
+        assert!(
+            runtime
+                .configuration("test-x1")
+                .await
+                .unwrap()
+                .configuration
+                .is_none()
+        );
+        runtime.shutdown().await;
+    }
 
-#[tokio::test]
-async fn partial_write_failure_invalidates_baseline_and_does_not_retry() {
-    let writes = Arc::new(AtomicUsize::new(0));
-    let (_directory, runtime) = setup(
-        Box::new(FailingHardware {
-            writes: writes.clone(),
-        }),
-        true,
-        None,
-    )
-    .await;
-    let token = runtime.configuration("test-x1").await.unwrap().base_token;
-    let request = apply(&token, "fail");
-    runtime.apply(request.clone()).await.unwrap();
-    let result = terminal(&runtime, "fail").await;
-    assert_eq!(result.status, "failed");
-    assert_eq!(result.error_code.as_deref(), Some("DEVICE_TIMEOUT"));
-    assert_eq!(result.effect, "unknown");
-    assert!(result.progress > 0.0);
-    assert!(
-        runtime
-            .configuration("test-x1")
-            .await
-            .unwrap()
-            .configuration
-            .is_none()
-    );
-    assert_eq!(runtime.apply(request).await.unwrap().status, "failed");
-    assert_eq!(writes.load(Ordering::SeqCst), 2);
-    runtime.shutdown().await;
-}
+    {
+        let writes = Arc::new(AtomicUsize::new(0));
+        let (_directory, runtime) = setup(
+            Box::new(FailingHardware {
+                writes: writes.clone(),
+            }),
+            true,
+            None,
+        )
+        .await;
+        let token = runtime.configuration("test-x1").await.unwrap().base_token;
+        let request = apply(&token, "fail");
+        runtime.apply(request.clone()).await.unwrap();
+        let result = terminal(&runtime, "fail").await;
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.error_code.as_deref(), Some("DEVICE_TIMEOUT"));
+        assert_eq!(result.effect, "unknown");
+        assert!(result.progress > 0.0);
+        assert!(
+            runtime
+                .configuration("test-x1")
+                .await
+                .unwrap()
+                .configuration
+                .is_none()
+        );
+        assert_eq!(runtime.apply(request).await.unwrap().status, "failed");
+        assert_eq!(writes.load(Ordering::SeqCst), 2);
+        runtime.shutdown().await;
+    }
 
-#[tokio::test]
-async fn real_device_baseline_requires_explicit_complete_initialization() {
-    let (_directory, runtime) = setup(Box::<MockX1>::default(), false, None).await;
-    let document = runtime.configuration("test-x1").await.unwrap();
-    assert!(document.configuration.is_none());
-    assert_eq!(
-        runtime
-            .apply(apply(&document.base_token, "unknown"))
-            .await
-            .unwrap_err()
-            .0,
-        "INCOMPLETE_WRITE_GROUP"
-    );
-    runtime.shutdown().await;
-    let (_directory, runtime) = setup(
-        Box::<MockX1>::default(),
-        false,
-        Some(Configuration::mock_defaults()),
-    )
-    .await;
-    let operation = first_operation_id(&runtime).await;
-    assert_eq!(terminal(&runtime, &operation).await.status, "completed");
-    assert_eq!(
-        runtime
-            .configuration("test-x1")
-            .await
-            .unwrap()
-            .configuration
-            .unwrap()
-            .modes
-            .len(),
-        4
-    );
-    runtime.shutdown().await;
-}
+    {
+        let (_directory, runtime) = setup(Box::<MockX1>::default(), false, None).await;
+        let document = runtime.configuration("test-x1").await.unwrap();
+        assert!(document.configuration.is_none());
+        assert_eq!(
+            runtime
+                .apply(apply(&document.base_token, "unknown"))
+                .await
+                .unwrap_err()
+                .0,
+            "INCOMPLETE_WRITE_GROUP"
+        );
+        runtime.shutdown().await;
+        let (_directory, runtime) = setup(
+            Box::<MockX1>::default(),
+            false,
+            Some(Configuration::mock_defaults()),
+        )
+        .await;
+        let operation = first_operation_id(&runtime).await;
+        assert_eq!(terminal(&runtime, &operation).await.status, "completed");
+        assert_eq!(
+            runtime
+                .configuration("test-x1")
+                .await
+                .unwrap()
+                .configuration
+                .unwrap()
+                .modes
+                .len(),
+            4
+        );
+        runtime.shutdown().await;
+    }
 
-#[tokio::test]
-async fn ready_notification_rechecks_baseline_before_queued_apply_can_write() {
     for fail in [true, false] {
         let started = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
