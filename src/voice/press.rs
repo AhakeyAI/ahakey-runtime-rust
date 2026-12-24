@@ -124,60 +124,62 @@ mod tests {
         }
     }
     #[tokio::test(start_paused = true)]
-    async fn native_alias_owner_and_threshold_vectors() {
-        let mut gate = PressGate::default();
-        let owner = key("hid-a", 109);
-        assert_eq!(
-            gate.down(&owner, Trigger::Combined, 500, false),
-            Action::None
-        );
-        let ticket = gate.deadline().unwrap();
-        assert_eq!(
-            gate.down(&key("hid-a", 110), Trigger::Combined, 500, false),
-            Action::None
-        );
-        assert_eq!(
-            gate.down(&owner, Trigger::Combined, 500, false),
-            Action::None
-        );
-        assert_eq!(gate.up(&key("hid-b", 109)), Action::None);
-        assert_eq!(gate.up(&key("hid-a", 110)), Action::None);
-        assert_eq!(gate.deadline(), Some(ticket));
-        assert_eq!(gate.threshold(ticket), Action::None);
-        tokio::time::advance(Duration::from_millis(500)).await;
-        assert_eq!(gate.threshold(ticket), Action::Start(Gesture::LongPress));
-        assert_eq!(gate.threshold(ticket), Action::None);
-        assert_eq!(gate.up(&owner), Action::Stop);
-        assert_eq!(gate.up(&owner), Action::None);
-    }
-    #[tokio::test(start_paused = true)]
-    async fn cancel_invalidates_old_threshold_even_for_same_key() {
-        let mut gate = PressGate::default();
-        let key = key("hid-a", 109);
-        gate.down(&key, Trigger::Combined, 500, false);
-        let old = gate.deadline().unwrap();
-        tokio::time::advance(Duration::from_millis(250)).await;
-        gate.reset();
-        assert_eq!(gate.up(&key), Action::None);
-        gate.down(&key, Trigger::Combined, 500, false);
-        let current = gate.deadline().unwrap();
-        tokio::time::advance(Duration::from_millis(250)).await;
-        assert_eq!(gate.threshold(old), Action::None);
-        assert_eq!(gate.threshold(current), Action::None);
-        tokio::time::advance(Duration::from_millis(250)).await;
-        assert_eq!(gate.threshold(current), Action::Start(Gesture::LongPress));
-    }
-    #[tokio::test(start_paused = true)]
-    async fn short_tap_and_second_tap_match_native_release_semantics() {
-        let mut gate = PressGate::default();
-        let key = key("hid-a", 109);
-        gate.down(&key, Trigger::Combined, 500, false);
-        let ticket = gate.deadline().unwrap();
-        assert_eq!(gate.up(&key), Action::Start(Gesture::ShortPress));
-        assert_eq!(gate.down(&key, Trigger::Combined, 500, true), Action::None);
-        assert!(gate.deadline().is_none());
-        assert_eq!(gate.up(&key), Action::Stop);
-        tokio::time::advance(Duration::from_secs(1)).await;
-        assert_eq!(gate.threshold(ticket), Action::None);
+    async fn gesture_threshold_ownership_cancellation_and_taps() {
+        {
+            let mut gate = PressGate::default();
+            let owner = key("hid-a", 109);
+            assert_eq!(
+                gate.down(&owner, Trigger::Combined, 500, false),
+                Action::None
+            );
+            let ticket = gate.deadline().unwrap();
+            assert_eq!(
+                gate.down(&key("hid-a", 110), Trigger::Combined, 500, false),
+                Action::None
+            );
+            assert_eq!(
+                gate.down(&owner, Trigger::Combined, 500, false),
+                Action::None
+            );
+            assert_eq!(gate.up(&key("hid-b", 109)), Action::None);
+            assert_eq!(gate.up(&key("hid-a", 110)), Action::None);
+            assert_eq!(gate.deadline(), Some(ticket));
+            assert_eq!(gate.threshold(ticket), Action::None);
+            tokio::time::advance(Duration::from_millis(500)).await;
+            assert_eq!(gate.threshold(ticket), Action::Start(Gesture::LongPress));
+            assert_eq!(gate.threshold(ticket), Action::None);
+            assert_eq!(gate.up(&owner), Action::Stop);
+            assert_eq!(gate.up(&owner), Action::None);
+        }
+
+        {
+            let mut gate = PressGate::default();
+            let key = key("hid-a", 109);
+            gate.down(&key, Trigger::Combined, 500, false);
+            let old = gate.deadline().unwrap();
+            tokio::time::advance(Duration::from_millis(250)).await;
+            gate.reset();
+            assert_eq!(gate.up(&key), Action::None);
+            gate.down(&key, Trigger::Combined, 500, false);
+            let current = gate.deadline().unwrap();
+            tokio::time::advance(Duration::from_millis(250)).await;
+            assert_eq!(gate.threshold(old), Action::None);
+            assert_eq!(gate.threshold(current), Action::None);
+            tokio::time::advance(Duration::from_millis(250)).await;
+            assert_eq!(gate.threshold(current), Action::Start(Gesture::LongPress));
+        }
+
+        {
+            let mut gate = PressGate::default();
+            let key = key("hid-a", 109);
+            gate.down(&key, Trigger::Combined, 500, false);
+            let ticket = gate.deadline().unwrap();
+            assert_eq!(gate.up(&key), Action::Start(Gesture::ShortPress));
+            assert_eq!(gate.down(&key, Trigger::Combined, 500, true), Action::None);
+            assert!(gate.deadline().is_none());
+            assert_eq!(gate.up(&key), Action::Stop);
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert_eq!(gate.threshold(ticket), Action::None);
+        }
     }
 }

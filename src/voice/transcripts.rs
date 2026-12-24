@@ -176,46 +176,48 @@ impl Store {
 mod tests {
     use super::*;
     #[tokio::test]
-    async fn copy_requires_review_and_removes_only_after_positive_matching_receipt() {
-        let mut store = Store::default();
-        store.retain("a", "new", Some("old"), true);
-        assert!(store.begin_copy("a", 1, false).is_err());
-        let (request, _, response) = store.begin_copy("a", 1, true).unwrap();
-        let _ = store.receipt("wrong", true);
-        assert!(store.read("a").is_ok());
-        let _ = store.receipt(&request, false);
-        assert!(!response.await.unwrap());
-        assert!(store.read("a").is_ok());
-        let entry = store.edit("a", 1, "reviewed".into()).unwrap();
-        let (request, command, response) = store.begin_copy("a", entry.revision, true).unwrap();
-        assert_eq!(command["text"], "reviewed");
-        let _ = store.receipt(&request, true);
-        assert!(response.await.unwrap());
-        assert!(store.read("a").is_err());
-    }
-    #[tokio::test]
-    async fn late_receipt_cannot_delete_new_revision_or_expired_copy() {
-        let mut store = Store::default();
-        store.retain("a", "first", None, true);
-        let (request, _, response) = store.begin_copy("a", 1, true).unwrap();
-        store.edit("a", 1, "updated".into()).unwrap();
-        let _ = store.receipt(&request, true);
-        assert!(response.await.unwrap());
-        assert_eq!(store.read("a").unwrap().text, "updated");
-        let (request, _, response) = store.begin_copy("a", 2, true).unwrap();
-        store.expire(&request);
-        let _ = store.receipt(&request, true);
-        assert!(response.await.is_err());
-        assert!(store.read("a").is_ok());
-    }
-    #[test]
-    fn summaries_do_not_duplicate_full_transcripts_and_repeated_final_does_not_replace_edits() {
-        let mut store = Store::default();
-        store.retain("a", &"word ".repeat(1000), Some("prior"), true);
-        store.edit("a", 1, "corrected".into()).unwrap();
-        store.retain("a", "stale", None, false);
-        assert_eq!(store.read("a").unwrap().text, "corrected");
-        assert!(store.edit("a", 1, "conflict".into()).is_err());
-        assert!(store.summaries()[0].preview.chars().count() <= 160);
+    async fn review_copy_and_edits_require_current_revision_and_receipt() {
+        {
+            let mut store = Store::default();
+            store.retain("a", &"word ".repeat(1000), Some("prior"), true);
+            store.edit("a", 1, "corrected".into()).unwrap();
+            store.retain("a", "stale", None, false);
+            assert_eq!(store.read("a").unwrap().text, "corrected");
+            assert!(store.edit("a", 1, "conflict".into()).is_err());
+            assert!(store.summaries()[0].preview.chars().count() <= 160);
+        }
+
+        {
+            let mut store = Store::default();
+            store.retain("a", "new", Some("old"), true);
+            assert!(store.begin_copy("a", 1, false).is_err());
+            let (request, _, response) = store.begin_copy("a", 1, true).unwrap();
+            let _ = store.receipt("wrong", true);
+            assert!(store.read("a").is_ok());
+            let _ = store.receipt(&request, false);
+            assert!(!response.await.unwrap());
+            assert!(store.read("a").is_ok());
+            let entry = store.edit("a", 1, "reviewed".into()).unwrap();
+            let (request, command, response) = store.begin_copy("a", entry.revision, true).unwrap();
+            assert_eq!(command["text"], "reviewed");
+            let _ = store.receipt(&request, true);
+            assert!(response.await.unwrap());
+            assert!(store.read("a").is_err());
+        }
+
+        {
+            let mut store = Store::default();
+            store.retain("a", "first", None, true);
+            let (request, _, response) = store.begin_copy("a", 1, true).unwrap();
+            store.edit("a", 1, "updated".into()).unwrap();
+            let _ = store.receipt(&request, true);
+            assert!(response.await.unwrap());
+            assert_eq!(store.read("a").unwrap().text, "updated");
+            let (request, _, response) = store.begin_copy("a", 2, true).unwrap();
+            store.expire(&request);
+            let _ = store.receipt(&request, true);
+            assert!(response.await.is_err());
+            assert!(store.read("a").is_ok());
+        }
     }
 }

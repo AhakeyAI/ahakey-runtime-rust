@@ -34,112 +34,101 @@ fn key(pressed: bool) -> InputMessage {
 }
 
 #[tokio::test]
-async fn smoke_hardware_events_drive_voice_without_a_studio_subscriber_and_disconnect_cancels() {
-    let dir = tempfile::tempdir().unwrap();
-    let runtime = Runtime::open(dir.path().join("state.json")).await.unwrap();
-    let (sender, mut receiver) = mpsc::channel(32);
-    runtime.attach_voice(sender).await;
-    runtime.voice_event(json!({"type":"permissions", "microphone":"granted", "speech":"granted", "accessibility":true})).await;
-    runtime.input_message(input("listening")).await;
-    runtime
-        .configure_voice(Preferences {
-            enabled: true,
-            input_device_id: Some("hid-1".into()),
-            trigger: Trigger::Hold,
-            auto_insert: true,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    runtime.input_message(key(true)).await;
-    let start = receiver.recv().await.unwrap();
-    assert_eq!(start["command"], "start");
-    runtime.input_message(key(true)).await;
-    assert!(
-        receiver.try_recv().is_err(),
-        "duplicate HID down must not retrigger"
-    );
-    runtime.input_message(key(false)).await;
-    assert_eq!(receiver.recv().await.unwrap()["command"], "stop");
-    runtime.input_message(input("deviceUnavailable")).await;
-    assert_eq!(receiver.recv().await.unwrap()["command"], "cancel");
-    runtime
-        .voice_event(json!({"type":"final", "sessionId":start["sessionId"], "text":"late"}))
-        .await;
-    assert!(runtime.voice().await.text.is_empty());
-    assert!(receiver.try_recv().is_err());
-    assert!(!runtime.voice().await.preferences.enabled);
-    let snapshot = runtime.subscribe().await.0;
-    assert_eq!(snapshot["voice"]["error"], "VOICE_INPUT_LOST");
-    runtime.shutdown().await;
-}
-
-#[tokio::test]
-async fn preview_does_not_insert_and_preferences_survive_without_recording_or_transcript() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("state.json");
-    let runtime = Runtime::open(path.clone()).await.unwrap();
-    let (sender, mut receiver) = mpsc::channel(32);
-    runtime.attach_voice(sender).await;
-    runtime
-        .voice_event(json!({"type":"permissions", "microphone":"granted", "speech":"granted"}))
-        .await;
-    runtime
-        .configure_voice(Preferences {
-            auto_insert: true,
-            locale: "en-US".into(),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let view = runtime.control_voice("start", None).await.unwrap();
-    receiver.recv().await.unwrap();
-    assert_eq!(
+async fn smoke_voice_hardware_preview_and_restart_obey_permissions() {
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Runtime::open(dir.path().join("state.json")).await.unwrap();
+        let (sender, mut receiver) = mpsc::channel(32);
+        runtime.attach_voice(sender).await;
+        runtime.voice_event(json!({"type":"permissions", "microphone":"granted", "speech":"granted", "accessibility":true})).await;
+        runtime.input_message(input("listening")).await;
         runtime
-            .control_voice("cancel", Some("old-session"))
+            .configure_voice(Preferences {
+                enabled: true,
+                input_device_id: Some("hid-1".into()),
+                trigger: Trigger::Hold,
+                auto_insert: true,
+                ..Default::default()
+            })
             .await
-            .unwrap_err()
-            .0,
-        "VOICE_SESSION_CHANGED"
-    );
-    runtime
-        .voice_event(json!({"type":"final", "sessionId":view.session_id, "text":"private words"}))
-        .await;
-    assert_eq!(runtime.voice().await.status, "completed");
-    assert!(receiver.try_recv().is_err());
-    runtime.shutdown().await;
-    drop(runtime);
-    let restarted = Runtime::open(path).await.unwrap();
-    assert_eq!(restarted.voice().await.preferences.locale, "en-US");
-    assert!(!restarted.voice().await.preferences.enabled);
-    assert!(restarted.voice().await.text.is_empty());
-    for entry in std::fs::read_dir(dir.path()).unwrap().flatten() {
-        if entry.path().is_file() {
-            assert!(
-                !String::from_utf8_lossy(&std::fs::read(entry.path()).unwrap())
-                    .contains("private words")
-            );
-        }
+            .unwrap();
+        runtime.input_message(key(true)).await;
+        let start = receiver.recv().await.unwrap();
+        assert_eq!(start["command"], "start");
+        runtime.input_message(key(true)).await;
+        assert!(
+            receiver.try_recv().is_err(),
+            "duplicate HID down must not retrigger"
+        );
+        runtime.input_message(key(false)).await;
+        assert_eq!(receiver.recv().await.unwrap()["command"], "stop");
+        runtime.input_message(input("deviceUnavailable")).await;
+        assert_eq!(receiver.recv().await.unwrap()["command"], "cancel");
+        runtime
+            .voice_event(json!({"type":"final", "sessionId":start["sessionId"], "text":"late"}))
+            .await;
+        assert!(runtime.voice().await.text.is_empty());
+        assert!(receiver.try_recv().is_err());
+        assert!(!runtime.voice().await.preferences.enabled);
+        let snapshot = runtime.subscribe().await.0;
+        assert_eq!(snapshot["voice"]["error"], "VOICE_INPUT_LOST");
+        runtime.shutdown().await;
     }
-    restarted.shutdown().await;
+
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let runtime = Runtime::open(path.clone()).await.unwrap();
+        let (sender, mut receiver) = mpsc::channel(32);
+        runtime.attach_voice(sender).await;
+        runtime
+            .voice_event(json!({"type":"permissions", "microphone":"granted", "speech":"granted"}))
+            .await;
+        runtime
+            .configure_voice(Preferences {
+                auto_insert: true,
+                locale: "en-US".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let view = runtime.control_voice("start", None).await.unwrap();
+        receiver.recv().await.unwrap();
+        assert_eq!(
+            runtime
+                .control_voice("cancel", Some("old-session"))
+                .await
+                .unwrap_err()
+                .0,
+            "VOICE_SESSION_CHANGED"
+        );
+        runtime
+            .voice_event(
+                json!({"type":"final", "sessionId":view.session_id, "text":"private words"}),
+            )
+            .await;
+        assert_eq!(runtime.voice().await.status, "completed");
+        assert!(receiver.try_recv().is_err());
+        runtime.shutdown().await;
+        drop(runtime);
+        let restarted = Runtime::open(path).await.unwrap();
+        assert_eq!(restarted.voice().await.preferences.locale, "en-US");
+        assert!(!restarted.voice().await.preferences.enabled);
+        assert!(restarted.voice().await.text.is_empty());
+        for entry in std::fs::read_dir(dir.path()).unwrap().flatten() {
+            if entry.path().is_file() {
+                assert!(
+                    !String::from_utf8_lossy(&std::fs::read(entry.path()).unwrap())
+                        .contains("private words")
+                );
+            }
+        }
+        restarted.shutdown().await;
+    }
+
+    restart_restores_only_unique_bound_device_after_permissions_and_key_release().await;
 }
 
-fn stable_input(ids: &[(&str, &str)], held: bool) -> InputMessage {
-    InputMessage::State(InputState {
-        status: "listening".into(),
-        permission: "granted".into(),
-        devices: ids
-            .iter()
-            .map(|(connection, stable)| InputDevice {
-                input_device_id: (*connection).into(),
-                name: "Same display name".into(),
-                stable_id: Some((*stable).into()),
-                pressed_usages: if held { vec![109] } else { vec![] },
-            })
-            .collect(),
-    })
-}
-#[tokio::test]
 async fn restart_restores_only_unique_bound_device_after_permissions_and_key_release() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.json");
@@ -237,4 +226,20 @@ async fn restart_restores_only_unique_bound_device_after_permissions_and_key_rel
         "explicit disable must persist"
     );
     runtime.shutdown().await;
+}
+
+fn stable_input(ids: &[(&str, &str)], held: bool) -> InputMessage {
+    InputMessage::State(InputState {
+        status: "listening".into(),
+        permission: "granted".into(),
+        devices: ids
+            .iter()
+            .map(|(connection, stable)| InputDevice {
+                input_device_id: (*connection).into(),
+                name: "Same display name".into(),
+                stable_id: Some((*stable).into()),
+                pressed_usages: if held { vec![109] } else { vec![] },
+            })
+            .collect(),
+    })
 }

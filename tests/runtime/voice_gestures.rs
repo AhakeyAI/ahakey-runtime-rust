@@ -53,77 +53,79 @@ async fn advance(ms: u64) {
     tokio::task::yield_now().await;
 }
 #[tokio::test(start_paused = true)]
-async fn smoke_combined_short_and_long_gestures_work_without_studio_and_output_once() {
-    let (_dir, runtime, mut rx) = ready().await;
-    runtime.input_message(key(109, true)).await;
-    assert!(runtime.voice().await.press_pending);
-    assert!(rx.try_recv().is_err());
-    assert_eq!(
+async fn smoke_gesture_ownership_timers_and_exactly_once_output() {
+    {
+        let (_dir, runtime, mut rx) = ready().await;
+        runtime.input_message(key(109, true)).await;
+        assert!(runtime.voice().await.press_pending);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(
+            runtime
+                .configure_voice(Preferences::default())
+                .await
+                .unwrap_err()
+                .0,
+            "VOICE_BUSY"
+        );
+        assert_eq!(
+            runtime.control_voice("start", None).await.unwrap_err().0,
+            "VOICE_BUSY"
+        );
+        advance(150).await;
+        runtime.input_message(key(109, false)).await;
+        let start = rx.try_recv().unwrap();
+        assert_eq!(start["command"], "start");
+        assert_eq!(runtime.voice().await.gesture, Some(Gesture::ShortPress));
+        runtime.input_message(key(109, true)).await;
+        assert!(rx.try_recv().is_err());
+        runtime.input_message(key(109, false)).await;
+        assert_eq!(rx.try_recv().unwrap()["command"], "stop");
+        let final_event = json!({"type":"final","sessionId":start["sessionId"],"text":"short"});
+        runtime.voice_event(final_event.clone()).await;
+        assert_eq!(rx.try_recv().unwrap()["command"], "insert");
+        runtime.voice_event(final_event).await;
+        assert!(rx.try_recv().is_err());
         runtime
-            .configure_voice(Preferences::default())
-            .await
-            .unwrap_err()
-            .0,
-        "VOICE_BUSY"
-    );
-    assert_eq!(
-        runtime.control_voice("start", None).await.unwrap_err().0,
-        "VOICE_BUSY"
-    );
-    advance(150).await;
-    runtime.input_message(key(109, false)).await;
-    let start = rx.try_recv().unwrap();
-    assert_eq!(start["command"], "start");
-    assert_eq!(runtime.voice().await.gesture, Some(Gesture::ShortPress));
-    runtime.input_message(key(109, true)).await;
-    assert!(rx.try_recv().is_err());
-    runtime.input_message(key(109, false)).await;
-    assert_eq!(rx.try_recv().unwrap()["command"], "stop");
-    let final_event = json!({"type":"final","sessionId":start["sessionId"],"text":"short"});
-    runtime.voice_event(final_event.clone()).await;
-    assert_eq!(rx.try_recv().unwrap()["command"], "insert");
-    runtime.voice_event(final_event).await;
-    assert!(rx.try_recv().is_err());
-    runtime
-        .voice_event(json!({"type":"output","sessionId":start["sessionId"],"result":"pasteSent"}))
-        .await;
-    advance(600).await;
-    assert!(
-        rx.try_recv().is_err(),
-        "old tap timer must not restart audio"
-    );
-    runtime.input_message(key(109, true)).await;
-    runtime.input_message(key(109, true)).await;
-    advance(499).await;
-    assert!(rx.try_recv().is_err());
-    advance(1).await;
-    assert_eq!(rx.try_recv().unwrap()["command"], "start");
-    assert_eq!(runtime.voice().await.gesture, Some(Gesture::LongPress));
-    runtime.input_message(key(110, false)).await;
-    assert!(rx.try_recv().is_err());
-    runtime.input_message(key(109, false)).await;
-    assert_eq!(rx.try_recv().unwrap()["command"], "stop");
-    runtime.shutdown().await;
-}
-#[tokio::test(start_paused = true)]
-async fn modifiers_cannot_start_a_route_but_release_keeps_the_original_owner() {
-    let (_dir, runtime, mut rx) = ready().await;
-    runtime.input_message(key(225, true)).await;
-    runtime.input_message(key(109, true)).await;
-    runtime.input_message(key(225, false)).await;
-    runtime.input_message(key(109, false)).await;
-    advance(600).await;
-    assert!(rx.try_recv().is_err());
-    runtime.input_message(key(109, true)).await;
-    runtime.input_message(key(225, true)).await;
-    advance(500).await;
-    assert_eq!(rx.try_recv().unwrap()["command"], "start");
-    runtime.input_message(key(109, false)).await;
-    assert_eq!(rx.try_recv().unwrap()["command"], "stop");
-    runtime.shutdown().await;
-}
-#[tokio::test(start_paused = true)]
-async fn permission_loss_disconnect_helper_exit_and_shutdown_invalidate_pending_timers() {
+            .voice_event(
+                json!({"type":"output","sessionId":start["sessionId"],"result":"pasteSent"}),
+            )
+            .await;
+        advance(600).await;
+        assert!(
+            rx.try_recv().is_err(),
+            "old tap timer must not restart audio"
+        );
+        runtime.input_message(key(109, true)).await;
+        runtime.input_message(key(109, true)).await;
+        advance(499).await;
+        assert!(rx.try_recv().is_err());
+        advance(1).await;
+        assert_eq!(rx.try_recv().unwrap()["command"], "start");
+        assert_eq!(runtime.voice().await.gesture, Some(Gesture::LongPress));
+        runtime.input_message(key(110, false)).await;
+        assert!(rx.try_recv().is_err());
+        runtime.input_message(key(109, false)).await;
+        assert_eq!(rx.try_recv().unwrap()["command"], "stop");
+        runtime.shutdown().await;
+    }
+
+    {
+        let (_dir, runtime, mut rx) = ready().await;
+        runtime.input_message(key(225, true)).await;
+        runtime.input_message(key(109, true)).await;
+        runtime.input_message(key(225, false)).await;
+        runtime.input_message(key(109, false)).await;
+        advance(600).await;
+        assert!(rx.try_recv().is_err());
+        runtime.input_message(key(109, true)).await;
+        runtime.input_message(key(225, true)).await;
+        advance(500).await;
+        assert_eq!(rx.try_recv().unwrap()["command"], "start");
+        runtime.input_message(key(109, false)).await;
+        assert_eq!(rx.try_recv().unwrap()["command"], "stop");
+        runtime.shutdown().await;
+    }
+
     for loss in ["permission", "input", "helper", "shutdown"] {
         let (_dir, runtime, mut rx) = ready().await;
         runtime.input_message(key(109, true)).await;
@@ -150,153 +152,56 @@ async fn permission_loss_disconnect_helper_exit_and_shutdown_invalidate_pending_
         }
         runtime.shutdown().await;
     }
-}
-#[tokio::test(start_paused = true)]
-async fn a_new_press_cannot_be_started_by_an_old_timer_or_stop_manual_preview() {
-    let (_dir, runtime, mut rx) = ready().await;
-    runtime.input_message(key(109, true)).await;
-    advance(250).await;
-    runtime.input_message(key(109, false)).await;
-    let id = runtime.voice().await.session_id;
-    rx.try_recv().unwrap();
-    runtime
-        .control_voice("cancel", id.as_deref())
-        .await
-        .unwrap();
-    rx.try_recv().unwrap();
-    runtime.input_message(key(109, true)).await;
-    advance(250).await;
-    assert!(rx.try_recv().is_err());
-    advance(250).await;
-    let start = rx.try_recv().unwrap();
-    runtime
-        .voice_event(json!({"type":"final","sessionId":start["sessionId"],"text":"auto stop"}))
-        .await;
-    rx.try_recv().unwrap();
-    runtime
-        .voice_event(json!({"type":"output","sessionId":start["sessionId"],"result":"copied"}))
-        .await;
-    runtime.control_voice("start", None).await.unwrap();
-    rx.try_recv().unwrap();
-    runtime.input_message(key(109, false)).await;
-    assert!(
-        rx.try_recv().is_err(),
-        "release of finished recording must not stop preview"
-    );
-    assert_eq!(runtime.voice().await.status, "recording");
-    runtime.shutdown().await;
-}
-#[test]
-fn legacy_preferences_keep_their_trigger_and_new_thresholds_are_validated() {
-    let legacy: Preferences = serde_json::from_value(json!({"enabled":false,"inputDeviceId":null,"trigger":"hold","locale":"en-US","autoInsert":false,"onDeviceOnly":false})).unwrap();
-    assert_eq!(legacy.trigger, Trigger::Hold);
-    assert_eq!(legacy.long_press_threshold_ms, 500);
-    assert_eq!(Preferences::default().trigger, Trigger::Combined);
-    for (threshold, valid) in [
-        (199, false),
-        (200, true),
-        (500, true),
-        (2000, true),
-        (2001, false),
-    ] {
-        assert_eq!(
-            Preferences {
-                long_press_threshold_ms: threshold,
-                ..Default::default()
-            }
-            .validate()
-            .is_ok(),
-            valid
+
+    {
+        let (_dir, runtime, mut rx) = ready().await;
+        runtime.input_message(key(109, true)).await;
+        advance(250).await;
+        runtime.input_message(key(109, false)).await;
+        let id = runtime.voice().await.session_id;
+        rx.try_recv().unwrap();
+        runtime
+            .control_voice("cancel", id.as_deref())
+            .await
+            .unwrap();
+        rx.try_recv().unwrap();
+        runtime.input_message(key(109, true)).await;
+        advance(250).await;
+        assert!(rx.try_recv().is_err());
+        advance(250).await;
+        let start = rx.try_recv().unwrap();
+        runtime
+            .voice_event(json!({"type":"final","sessionId":start["sessionId"],"text":"auto stop"}))
+            .await;
+        rx.try_recv().unwrap();
+        runtime
+            .voice_event(json!({"type":"output","sessionId":start["sessionId"],"result":"copied"}))
+            .await;
+        runtime.control_voice("start", None).await.unwrap();
+        rx.try_recv().unwrap();
+        runtime.input_message(key(109, false)).await;
+        assert!(
+            rx.try_recv().is_err(),
+            "release of finished recording must not stop preview"
         );
+        assert_eq!(runtime.voice().await.status, "recording");
+        runtime.shutdown().await;
+    }
+
+    bound_keyboard_mode_and_connection_own_gestures_and_recovery().await;
+
+    {
+        let (_dir, runtime, mut rx) = ready().await;
+        runtime.input_message(key(109, true)).await;
+        runtime.input_message(source()).await;
+        assert!(!runtime.voice().await.press_pending);
+        advance(600).await;
+        runtime.input_message(key(109, false)).await;
+        assert!(rx.try_recv().is_err());
+        runtime.shutdown().await;
     }
 }
 
-use ahakey_runtime_rust::{
-    ahakey::{
-        device::AhaKey, hardware::Hardware, information::DeviceInformation, state::HardwareState,
-    },
-    configuration::Configuration,
-    error::Result,
-};
-use async_trait::async_trait;
-use std::sync::atomic::{AtomicU8, Ordering};
-struct Keyboard {
-    mode: Arc<AtomicU8>,
-    connection: String,
-}
-#[async_trait]
-impl Hardware for Keyboard {
-    fn information(&self) -> Option<DeviceInformation> {
-        Some(DeviceInformation::new(self.connection.clone()))
-    }
-    fn configuration_commands(&self, _: &Configuration) -> Result<Vec<Vec<u8>>> {
-        panic!("voice gesture never writes BLE")
-    }
-    async fn connect(&mut self) -> Result<HardwareState> {
-        self.connection = uuid::Uuid::new_v4().to_string();
-        self.refresh().await
-    }
-    async fn disconnect(&mut self) -> Result<()> {
-        Ok(())
-    }
-    async fn refresh(&mut self) -> Result<HardwareState> {
-        Ok(HardwareState {
-            work_mode: self.mode.load(Ordering::SeqCst),
-            light_mode: 0,
-            battery: Some(80),
-            lever_position: None,
-            brightness: None,
-        })
-    }
-    async fn write_confirmed(&mut self, _: &[u8]) -> Result<()> {
-        panic!("voice gesture never writes BLE")
-    }
-}
-async fn keyboard(runtime: &Arc<Runtime>, id: &str) -> Arc<AtomicU8> {
-    let mode = Arc::new(AtomicU8::new(0));
-    runtime
-        .register(
-            AhaKey {
-                device_id: id.into(),
-                name: "Same keyboard name".into(),
-                hardware: Box::new(Keyboard {
-                    mode: mode.clone(),
-                    connection: String::new(),
-                }),
-            },
-            None,
-            false,
-        )
-        .await
-        .unwrap();
-    until(runtime, |snapshot| {
-        snapshot["devices"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|d| d["deviceId"] == id && d["connectionState"] == "ready")
-    })
-    .await;
-    mode
-}
-async fn route_mode(runtime: &Arc<Runtime>, expected: u8) {
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if runtime
-                .voice()
-                .await
-                .route_context
-                .is_some_and(|c| c.mode == expected)
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
-}
-#[tokio::test(start_paused = true)]
 async fn bound_keyboard_mode_and_connection_own_gestures_and_recovery() {
     let (dir, runtime, mut rx) = ready().await;
     let first = keyboard(&runtime, "ble-a").await;
@@ -399,99 +304,199 @@ async fn bound_keyboard_mode_and_connection_own_gestures_and_recovery() {
 }
 
 #[tokio::test]
-async fn authenticated_voice_contract_preserves_gesture_capabilities_and_validates_settings() {
-    let (_dir, runtime, _rx) = ready().await;
-    runtime
-        .configure_voice(Preferences {
-            enabled: false,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let (endpoint, server) = serve(&runtime).await;
-    let mut client = Client::open(&endpoint).await;
-    assert_eq!(
-        client.call("voice.get", json!({})).await["error"]["data"]["code"],
-        "PERMISSION_DENIED"
-    );
-    assert_eq!(
-        client
-            .call("voice.routes", json!({"deviceId":"unknown"}))
-            .await["error"]["data"]["code"],
-        "PERMISSION_DENIED"
-    );
-    client.hello().await;
-    client.subscribe().await;
-    assert_eq!(
-        client
-            .call("voice.routes", json!({"deviceId":"unknown"}))
-            .await["error"]["data"]["code"],
-        "DEVICE_NOT_FOUND"
-    );
-    assert_eq!(
-        client
-            .call("voice.routes", json!({"deviceId":"unknown", "extra":true}))
-            .await["error"]["data"]["code"],
-        "INVALID_PARAMS"
-    );
-    let prefs = json!({"enabled":true,"inputDeviceId":"hid-a","deviceId":null,"trigger":"combined","longPressThresholdMs":250,"locale":"zh-CN","autoInsert":true,"onDeviceOnly":false});
-    let accepted = client.call("voice.configure", prefs.clone()).await;
-    assert_eq!(
-        accepted["result"]["preferences"]["longPressThresholdMs"],
-        250
-    );
-    assert!(
-        accepted["result"]["supportedTriggers"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("combined"))
-    );
-    for patch in [
-        json!({"longPressThresholdMs":199}),
-        json!({"longPressThresholdMs":2001}),
-        json!({"longPressThresholdMs":500.1}),
-        json!({"unexpected":true}),
-        json!({"trigger":"unknown"}),
-    ] {
-        let mut invalid = prefs.clone();
-        invalid
-            .as_object_mut()
-            .unwrap()
-            .extend(patch.as_object().unwrap().clone());
+async fn voice_settings_migration_and_authenticated_validation() {
+    {
+        let legacy: Preferences = serde_json::from_value(json!({"enabled":false,"inputDeviceId":null,"trigger":"hold","locale":"en-US","autoInsert":false,"onDeviceOnly":false})).unwrap();
+        assert_eq!(legacy.trigger, Trigger::Hold);
+        assert_eq!(legacy.long_press_threshold_ms, 500);
+        assert_eq!(Preferences::default().trigger, Trigger::Combined);
+        for (threshold, valid) in [
+            (199, false),
+            (200, true),
+            (500, true),
+            (2000, true),
+            (2001, false),
+        ] {
+            assert_eq!(
+                Preferences {
+                    long_press_threshold_ms: threshold,
+                    ..Default::default()
+                }
+                .validate()
+                .is_ok(),
+                valid
+            );
+        }
+    }
+
+    {
+        let (_dir, runtime, _rx) = ready().await;
+        runtime
+            .configure_voice(Preferences {
+                enabled: false,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let (endpoint, server) = serve(&runtime).await;
+        let mut client = Client::open(&endpoint).await;
+        assert_eq!(
+            client.call("voice.get", json!({})).await["error"]["data"]["code"],
+            "PERMISSION_DENIED"
+        );
+        assert_eq!(
+            client
+                .call("voice.routes", json!({"deviceId":"unknown"}))
+                .await["error"]["data"]["code"],
+            "PERMISSION_DENIED"
+        );
+        client.hello().await;
+        client.subscribe().await;
+        assert_eq!(
+            client
+                .call("voice.routes", json!({"deviceId":"unknown"}))
+                .await["error"]["data"]["code"],
+            "DEVICE_NOT_FOUND"
+        );
+        assert_eq!(
+            client
+                .call("voice.routes", json!({"deviceId":"unknown", "extra":true}))
+                .await["error"]["data"]["code"],
+            "INVALID_PARAMS"
+        );
+        let prefs = json!({"enabled":true,"inputDeviceId":"hid-a","deviceId":null,"trigger":"combined","longPressThresholdMs":250,"locale":"zh-CN","autoInsert":true,"onDeviceOnly":false});
+        let accepted = client.call("voice.configure", prefs.clone()).await;
+        assert_eq!(
+            accepted["result"]["preferences"]["longPressThresholdMs"],
+            250
+        );
+        assert!(
+            accepted["result"]["supportedTriggers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("combined"))
+        );
+        for patch in [
+            json!({"longPressThresholdMs":199}),
+            json!({"longPressThresholdMs":2001}),
+            json!({"longPressThresholdMs":500.1}),
+            json!({"unexpected":true}),
+            json!({"trigger":"unknown"}),
+        ] {
+            let mut invalid = prefs.clone();
+            invalid
+                .as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            assert!(
+                client
+                    .call("voice.configure", invalid)
+                    .await
+                    .get("error")
+                    .is_some()
+            );
+        }
+        runtime.input_message(key(109, true)).await;
+        let pending = client.call("voice.get", json!({})).await;
+        assert_eq!(pending["result"]["pressPending"], true);
+        runtime.input_message(key(109, false)).await;
+        let recording = client.call("voice.get", json!({})).await;
+        assert_eq!(recording["result"]["gesture"], "shortPress");
         assert!(
             client
-                .call("voice.configure", invalid)
-                .await
-                .get("error")
-                .is_some()
+                .events
+                .iter()
+                .any(|v| v["params"]["type"] == "voice.changed"
+                    && v["params"]["data"]["pressPending"] == true)
         );
+        runtime.shutdown().await;
+        drop(client);
+        server.abort();
     }
-    runtime.input_message(key(109, true)).await;
-    let pending = client.call("voice.get", json!({})).await;
-    assert_eq!(pending["result"]["pressPending"], true);
-    runtime.input_message(key(109, false)).await;
-    let recording = client.call("voice.get", json!({})).await;
-    assert_eq!(recording["result"]["gesture"], "shortPress");
-    assert!(
-        client
-            .events
-            .iter()
-            .any(|v| v["params"]["type"] == "voice.changed"
-                && v["params"]["data"]["pressPending"] == true)
-    );
-    runtime.shutdown().await;
-    drop(client);
-    server.abort();
 }
 
-#[tokio::test(start_paused = true)]
-async fn an_input_snapshot_without_the_owner_cannot_synthesize_a_short_tap() {
-    let (_dir, runtime, mut rx) = ready().await;
-    runtime.input_message(key(109, true)).await;
-    runtime.input_message(source()).await;
-    assert!(!runtime.voice().await.press_pending);
-    advance(600).await;
-    runtime.input_message(key(109, false)).await;
-    assert!(rx.try_recv().is_err());
-    runtime.shutdown().await;
+use ahakey_runtime_rust::{
+    ahakey::{
+        device::AhaKey, hardware::Hardware, information::DeviceInformation, state::HardwareState,
+    },
+    configuration::Configuration,
+    error::Result,
+};
+use async_trait::async_trait;
+use std::sync::atomic::{AtomicU8, Ordering};
+struct Keyboard {
+    mode: Arc<AtomicU8>,
+    connection: String,
+}
+#[async_trait]
+impl Hardware for Keyboard {
+    fn information(&self) -> Option<DeviceInformation> {
+        Some(DeviceInformation::new(self.connection.clone()))
+    }
+    fn configuration_commands(&self, _: &Configuration) -> Result<Vec<Vec<u8>>> {
+        panic!("voice gesture never writes BLE")
+    }
+    async fn connect(&mut self) -> Result<HardwareState> {
+        self.connection = uuid::Uuid::new_v4().to_string();
+        self.refresh().await
+    }
+    async fn disconnect(&mut self) -> Result<()> {
+        Ok(())
+    }
+    async fn refresh(&mut self) -> Result<HardwareState> {
+        Ok(HardwareState {
+            work_mode: self.mode.load(Ordering::SeqCst),
+            light_mode: 0,
+            battery: Some(80),
+            lever_position: None,
+            brightness: None,
+        })
+    }
+    async fn write_confirmed(&mut self, _: &[u8]) -> Result<()> {
+        panic!("voice gesture never writes BLE")
+    }
+}
+async fn keyboard(runtime: &Arc<Runtime>, id: &str) -> Arc<AtomicU8> {
+    let mode = Arc::new(AtomicU8::new(0));
+    runtime
+        .register(
+            AhaKey {
+                device_id: id.into(),
+                name: "Same keyboard name".into(),
+                hardware: Box::new(Keyboard {
+                    mode: mode.clone(),
+                    connection: String::new(),
+                }),
+            },
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    until(runtime, |snapshot| {
+        snapshot["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["deviceId"] == id && d["connectionState"] == "ready")
+    })
+    .await;
+    mode
+}
+async fn route_mode(runtime: &Arc<Runtime>, expected: u8) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if runtime
+                .voice()
+                .await
+                .route_context
+                .is_some_and(|c| c.mode == expected)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
 }

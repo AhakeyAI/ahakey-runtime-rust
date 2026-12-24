@@ -103,57 +103,59 @@ mod tests {
         }
     }
     #[test]
-    fn native_defaults_preserve_explicit_custom_and_never_inherit_cloud() {
-        let f18 = key(shortcut(109), Some(3));
-        for mode in 0..4 {
-            let observed = observe(mode, Some(&f18), None).route.unwrap();
-            assert_eq!(observed.settings.preset, Preset::AppTranscription);
-            assert!(!observed.settings.policy.short_press_aha_type);
-        }
-        let f19 = key(shortcut(110), Some(3));
-        assert_eq!(
-            observe(1, Some(&f19), None).route.unwrap().settings.preset,
-            Preset::FnGlobe
-        );
-        assert_eq!(
-            observe(0, Some(&f19), None).route.unwrap().settings.preset,
-            Preset::Custom
-        );
-        for key in [&f18, &f19] {
+    fn setup_resolves_defaults_custom_actions_and_consumer_priority() {
+        {
+            let f18 = key(shortcut(109), Some(3));
+            for mode in 0..4 {
+                let observed = observe(mode, Some(&f18), None).route.unwrap();
+                assert_eq!(observed.settings.preset, Preset::AppTranscription);
+                assert!(!observed.settings.policy.short_press_aha_type);
+            }
+            let f19 = key(shortcut(110), Some(3));
+            assert_eq!(
+                observe(1, Some(&f19), None).route.unwrap().settings.preset,
+                Preset::FnGlobe
+            );
+            assert_eq!(
+                observe(0, Some(&f19), None).route.unwrap().settings.preset,
+                Preset::Custom
+            );
+            for key in [&f18, &f19] {
+                let saved = Applied {
+                    action: key.action.clone().unwrap(),
+                    settings: Settings {
+                        preset: Preset::Custom,
+                        policy: Policy::default(),
+                    },
+                };
+                assert_eq!(observe(1, Some(key), Some(&saved)).route, Some(saved));
+            }
             let saved = Applied {
-                action: key.action.clone().unwrap(),
+                action: shortcut(109),
                 settings: Settings {
-                    preset: Preset::Custom,
-                    policy: Policy::default(),
+                    preset: Preset::AppTranscription,
+                    policy: Policy {
+                        short_press_aha_type: true,
+                        ..Default::default()
+                    },
                 },
             };
-            assert_eq!(observe(1, Some(key), Some(&saved)).route, Some(saved));
+            assert_eq!(observe(0, Some(&f18), Some(&saved)).route, Some(saved));
+            assert!(
+                observe(0, Some(&key(shortcut(109), None)), None)
+                    .route
+                    .is_none()
+            );
+            assert!(observe(0, None, None).route.is_none());
         }
-        let saved = Applied {
-            action: shortcut(109),
-            settings: Settings {
-                preset: Preset::AppTranscription,
-                policy: Policy {
-                    short_press_aha_type: true,
-                    ..Default::default()
-                },
-            },
-        };
-        assert_eq!(observe(0, Some(&f18), Some(&saved)).route, Some(saved));
-        assert!(
-            observe(0, Some(&key(shortcut(109), None)), None)
-                .route
-                .is_none()
-        );
-        assert!(observe(0, None, None).route.is_none());
-    }
-    #[test]
-    fn global_consumer_dominates_inactive_ordinary_keys_in_all_four_modes() {
-        let key = key(shortcut(109), Some(2));
-        for mode in 0..4 {
-            let route = observe(mode, Some(&key), None).route.unwrap();
-            assert_eq!(route.settings.preset, Preset::SystemDictation);
-            assert_eq!(route.action, Action::Consumer { usage: 207 });
+
+        {
+            let key = key(shortcut(109), Some(2));
+            for mode in 0..4 {
+                let route = observe(mode, Some(&key), None).route.unwrap();
+                assert_eq!(route.settings.preset, Preset::SystemDictation);
+                assert_eq!(route.action, Action::Consumer { usage: 207 });
+            }
         }
     }
 }

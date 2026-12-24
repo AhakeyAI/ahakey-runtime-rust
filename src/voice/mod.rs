@@ -614,17 +614,108 @@ mod tests {
         c.native_event(json!({"type":"permissions", "microphone":"granted", "speech":"granted", "accessibility":true}));
         (c, rx)
     }
+    fn recording() -> (Controller, mpsc::Receiver<Value>) {
+        let (mut c, rx) = controller();
+        c.view.preferences.auto_insert = true;
+        c.start().unwrap();
+        (c, rx)
+    }
+
     #[test]
-    fn only_native_permission_reports_advance_the_revision() {
-        let (mut c, _rx) = controller();
-        let before = c.view.permission_revision;
-        c.send(json!({"command":"refresh"})).unwrap();
-        c.native_event(json!({"type":"unknown"}));
-        assert_eq!(c.view.permission_revision, before);
-        for (i, granted) in [true, false].into_iter().enumerate() {
-            c.native_event(json!({"type":"permissions","accessibility":granted}));
-            assert_eq!(c.view.permission_revision, before + i as u64 + 1);
-            assert_eq!(c.view.accessibility, granted);
+    fn native_permissions_and_session_ownership_gate_paste_and_review() {
+        {
+            let (mut c, _rx) = controller();
+            let before = c.view.permission_revision;
+            c.send(json!({"command":"refresh"})).unwrap();
+            c.native_event(json!({"type":"unknown"}));
+            assert_eq!(c.view.permission_revision, before);
+            for (i, granted) in [true, false].into_iter().enumerate() {
+                c.native_event(json!({"type":"permissions","accessibility":granted}));
+                assert_eq!(c.view.permission_revision, before + i as u64 + 1);
+                assert_eq!(c.view.accessibility, granted);
+            }
+        }
+
+        {
+            let (mut c, mut rx) = recording();
+            rx.try_recv().unwrap();
+            let final_event =
+                json!({"type":"final", "sessionId":c.view.session_id, "text":"hello"});
+            c.native_event(final_event.clone());
+            assert_eq!(rx.try_recv().unwrap()["command"], "insert");
+            c.native_event(final_event);
+            assert!(rx.try_recv().is_err());
+            c.cancel().unwrap();
+            c.view.microphone = "denied".into();
+            assert_eq!(c.start().unwrap_err().0, "VOICE_PERMISSION_REQUIRED");
+        }
+
+        {
+            let (mut c, mut rx) = recording();
+            let start = rx.try_recv().unwrap();
+            c.native_event(json!({"type":"finalizing", "sessionId":start["sessionId"]}));
+            assert_eq!(c.view.status, "finalizing");
+            c.native_event(json!({"type":"permissions", "microphone":"denied", "speech":"granted", "accessibility":true}));
+            assert_eq!(rx.try_recv().unwrap()["command"], "cancel");
+            assert_eq!(c.view.error.as_deref(), Some("VOICE_PERMISSION_REQUIRED"));
+            assert!(c.view.session_id.is_none());
+            c.native_event(json!({"type":"final", "sessionId":start["sessionId"], "text":"late"}));
+            assert!(c.view.text.is_empty());
+            assert!(rx.try_recv().is_err());
+        }
+
+        {
+            let (mut c, mut rx) = recording();
+            assert_eq!(rx.try_recv().unwrap()["autoInsert"], false);
+            c.cancel().unwrap();
+            rx.try_recv().unwrap();
+            c.key(&key("hid-1", true));
+            assert_eq!(rx.try_recv().unwrap()["autoInsert"], true);
+        }
+
+        {
+            let (mut c, mut rx) = recording();
+            rx.try_recv().unwrap();
+            c.native_event(json!({"type":"final", "sessionId":c.view.session_id, "text":"new words", "previousText":"earlier words", "requiresReview":true}));
+            assert!(rx.try_recv().is_err());
+            assert!(c.view.requires_review);
+            let entry = c
+                .transcripts
+                .read(c.view.session_id.as_ref().unwrap())
+                .unwrap();
+            assert_eq!(entry.previous_text.as_deref(), Some("earlier words"));
+        }
+
+        {
+            let (mut c, mut rx) = recording();
+            let old = rx.try_recv().unwrap()["sessionId"].clone();
+            c.stop().unwrap();
+            rx.try_recv().unwrap();
+            c.start().unwrap();
+            let current = rx.try_recv().unwrap()["sessionId"].clone();
+            c.native_event(json!({"type":"final", "sessionId":old, "text":"first recording"}));
+            assert!(rx.try_recv().is_err());
+            assert_eq!(json!(c.view.session_id), current);
+            assert_eq!(c.view.status, "recording");
+            assert!(c.view.text.is_empty());
+            assert_eq!(c.view.deferred_transcripts.len(), 1);
+            c.native_event(json!({"type":"final", "sessionId":old, "text":"duplicate"}));
+            assert_eq!(c.view.deferred_transcripts.len(), 1);
+        }
+
+        {
+            let (mut c, mut rx) = recording();
+            let id = c.view.session_id.clone();
+            rx.try_recv().unwrap();
+            c.cancel().unwrap();
+            rx.try_recv().unwrap();
+            c.native_event(json!({"type":"final", "sessionId":id, "text":"late"}));
+            assert!(c.view.text.is_empty());
+            assert!(rx.try_recv().is_err());
+            c.start().unwrap();
+            rx.try_recv().unwrap();
+            c.native_event(json!({"type":"partial", "sessionId":id, "text":"old"}));
+            assert!(c.view.text.is_empty());
         }
     }
     fn key(id: &str, pressed: bool) -> crate::input::KeyEvent {
@@ -637,54 +728,9 @@ mod tests {
             held_ms: None,
         }
     }
-    #[test]
-    fn review_result_is_retained_without_auto_insert() {
-        let (mut c, mut rx) = controller();
-        c.view.preferences.auto_insert = true;
-        c.start().unwrap();
-        rx.try_recv().unwrap();
-        c.native_event(json!({"type":"final", "sessionId":c.view.session_id, "text":"new words", "previousText":"earlier words", "requiresReview":true}));
-        assert!(rx.try_recv().is_err());
-        assert!(c.view.requires_review);
-        let entry = c
-            .transcripts
-            .read(c.view.session_id.as_ref().unwrap())
-            .unwrap();
-        assert_eq!(entry.previous_text.as_deref(), Some("earlier words"));
-    }
-    #[test]
-    fn finishing_session_can_complete_behind_new_recording_without_pasting() {
-        let (mut c, mut rx) = controller();
-        c.view.preferences.auto_insert = true;
-        c.start().unwrap();
-        let old = rx.try_recv().unwrap()["sessionId"].clone();
-        c.stop().unwrap();
-        rx.try_recv().unwrap();
-        c.start().unwrap();
-        let current = rx.try_recv().unwrap()["sessionId"].clone();
-        c.native_event(json!({"type":"final", "sessionId":old, "text":"first recording"}));
-        assert!(rx.try_recv().is_err());
-        assert_eq!(json!(c.view.session_id), current);
-        assert_eq!(c.view.status, "recording");
-        assert!(c.view.text.is_empty());
-        assert_eq!(c.view.deferred_transcripts.len(), 1);
-        c.native_event(json!({"type":"final", "sessionId":old, "text":"duplicate"}));
-        assert_eq!(c.view.deferred_transcripts.len(), 1);
-    }
-    #[test]
-    fn only_automatic_hardware_recordings_prepare_the_paste_target() {
-        let (mut c, mut rx) = controller();
-        c.view.preferences.auto_insert = true;
-        c.start().unwrap();
-        assert_eq!(rx.try_recv().unwrap()["autoInsert"], false);
-        c.cancel().unwrap();
-        rx.try_recv().unwrap();
-        c.key(&key("hid-1", true));
-        assert_eq!(rx.try_recv().unwrap()["autoInsert"], true);
-    }
 
     #[test]
-    fn hold_records_only_selected_source_and_finishes_on_release() {
+    fn hold_toggle_and_route_overrides_match_physical_edges() {
         let (mut c, mut rx) = controller();
         assert!(!c.key(&key("other", true)));
         assert!(rx.try_recv().is_err());
@@ -697,9 +743,7 @@ mod tests {
         c.native_event(json!({"type":"final", "sessionId":start["sessionId"], "text":"你好"}));
         assert_eq!(c.view.status, "completed");
         assert_eq!(c.view.text, "你好");
-    }
-    #[test]
-    fn configured_hold_can_override_combined_gesture_on_a_transcription_route() {
+
         let (mut c, mut rx) = controller();
         c.view.applied_route = Some(routes::Applied {
             settings: routes::Settings {
@@ -717,26 +761,7 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap()["command"], "start");
         c.key(&key("hid-1", false));
         assert_eq!(rx.try_recv().unwrap()["command"], "stop");
-    }
-    #[test]
-    fn cancel_discards_late_results_and_never_inserts_them() {
-        let (mut c, mut rx) = controller();
-        c.view.preferences.auto_insert = true;
-        c.start().unwrap();
-        let id = c.view.session_id.clone();
-        rx.try_recv().unwrap();
-        c.cancel().unwrap();
-        rx.try_recv().unwrap();
-        c.native_event(json!({"type":"final", "sessionId":id, "text":"late"}));
-        assert!(c.view.text.is_empty());
-        assert!(rx.try_recv().is_err());
-        c.start().unwrap();
-        rx.try_recv().unwrap();
-        c.native_event(json!({"type":"partial", "sessionId":id, "text":"old"}));
-        assert!(c.view.text.is_empty());
-    }
-    #[test]
-    fn toggle_ignores_release_and_finishes_on_next_press() {
+
         let (mut c, mut rx) = controller();
         c.view.preferences.trigger = Trigger::Toggle;
         c.key(&key("hid-1", true));
@@ -745,36 +770,5 @@ mod tests {
         assert!(rx.try_recv().is_err());
         c.key(&key("hid-1", true));
         assert_eq!(rx.try_recv().unwrap()["command"], "stop");
-    }
-    #[test]
-    fn duplicate_final_cannot_repeat_output_and_permissions_gate_start() {
-        let (mut c, mut rx) = controller();
-        c.view.preferences.auto_insert = true;
-        c.start().unwrap();
-        rx.try_recv().unwrap();
-        let final_event = json!({"type":"final", "sessionId":c.view.session_id, "text":"hello"});
-        c.native_event(final_event.clone());
-        assert_eq!(rx.try_recv().unwrap()["command"], "insert");
-        c.native_event(final_event);
-        assert!(rx.try_recv().is_err());
-        c.cancel().unwrap();
-        c.view.microphone = "denied".into();
-        assert_eq!(c.start().unwrap_err().0, "VOICE_PERMISSION_REQUIRED");
-    }
-    #[test]
-    fn native_deadline_and_revoked_permission_update_the_current_session() {
-        let (mut c, mut rx) = controller();
-        c.view.preferences.auto_insert = true;
-        c.start().unwrap();
-        let start = rx.try_recv().unwrap();
-        c.native_event(json!({"type":"finalizing", "sessionId":start["sessionId"]}));
-        assert_eq!(c.view.status, "finalizing");
-        c.native_event(json!({"type":"permissions", "microphone":"denied", "speech":"granted", "accessibility":true}));
-        assert_eq!(rx.try_recv().unwrap()["command"], "cancel");
-        assert_eq!(c.view.error.as_deref(), Some("VOICE_PERMISSION_REQUIRED"));
-        assert!(c.view.session_id.is_none());
-        c.native_event(json!({"type":"final", "sessionId":start["sessionId"], "text":"late"}));
-        assert!(c.view.text.is_empty());
-        assert!(rx.try_recv().is_err());
     }
 }

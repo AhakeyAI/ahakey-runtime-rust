@@ -37,38 +37,37 @@ fn drain(rx: &mut tokio::sync::mpsc::Receiver<Value>) -> Vec<String> {
 }
 
 #[test]
-fn captured_short_policy_resolves_once_and_late_final_is_ignored() {
-    let (mut c, mut rx) = ready();
-    c.start_gesture(Some(Gesture::ShortPress)).unwrap();
-    c.cloud_enabled = false; // Changes after recording starts affect the next recording.
-    let id = finish(&mut c);
-    assert_eq!(c.view.status, "processing");
-    assert_eq!(c.pending_processing.take().unwrap().text, "原文");
-    assert_eq!(drain(&mut rx), ["start", "stop", "processing"]);
-    c.processed(
-        &id,
-        Processed {
-            text: "整理后".into(),
-            failure: None,
-        },
-    );
-    let command = rx.try_recv().unwrap();
-    assert_eq!(command["command"], "resolve");
-    assert_eq!(command["text"], "整理后");
-    c.processed(
-        &id,
-        Processed {
-            text: "第二次".into(),
-            failure: None,
-        },
-    );
-    c.native_event(json!({"type":"final","sessionId":id,"text":"重复 final"}));
-    assert!(rx.try_recv().is_err());
-    assert_eq!(c.view.text, "整理后");
-}
+fn cloud_eligibility_timeout_and_session_ownership() {
+    {
+        let (mut c, mut rx) = ready();
+        c.start_gesture(Some(Gesture::ShortPress)).unwrap();
+        c.cloud_enabled = false; // Changes after recording starts affect the next recording.
+        let id = finish(&mut c);
+        assert_eq!(c.view.status, "processing");
+        assert_eq!(c.pending_processing.take().unwrap().text, "原文");
+        assert_eq!(drain(&mut rx), ["start", "stop", "processing"]);
+        c.processed(
+            &id,
+            Processed {
+                text: "整理后".into(),
+                failure: None,
+            },
+        );
+        let command = rx.try_recv().unwrap();
+        assert_eq!(command["command"], "resolve");
+        assert_eq!(command["text"], "整理后");
+        c.processed(
+            &id,
+            Processed {
+                text: "第二次".into(),
+                failure: None,
+            },
+        );
+        c.native_event(json!({"type":"final","sessionId":id,"text":"重复 final"}));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(c.view.text, "整理后");
+    }
 
-#[test]
-fn long_manual_and_disabled_master_keep_local_output() {
     for (gesture, master) in [
         (Some(Gesture::LongPress), true),
         (None, true),
@@ -81,62 +80,62 @@ fn long_manual_and_disabled_master_keep_local_output() {
         assert!(c.pending_processing.is_none());
         assert_eq!(drain(&mut rx), ["start", "stop", "insert"]);
     }
-}
 
-#[test]
-fn cloud_timeout_resolves_original_once_and_old_sessions_only_retain_text() {
-    let (mut c, mut rx) = ready();
-    c.start_gesture(Some(Gesture::ShortPress)).unwrap();
-    let old = finish(&mut c);
-    c.pending_processing.take();
-    c.start().unwrap();
-    let current = c.view.session_id.clone();
-    drain(&mut rx);
-    c.processed(
-        &old,
-        Processed {
-            text: "旧原文".into(),
-            failure: Some(Failure::Timeout),
-        },
-    );
-    assert!(rx.try_recv().is_err());
-    assert_eq!(c.view.session_id, current);
-    assert!(c.view.text.is_empty());
-    assert_eq!(c.view.deferred_transcripts[0].preview, "旧原文");
-    c.cancel().unwrap();
-    drain(&mut rx);
-    c.start_gesture(Some(Gesture::ShortPress)).unwrap();
-    let id = finish(&mut c);
-    drain(&mut rx);
-    c.processed(
-        &id,
-        Processed {
-            text: "原文".into(),
-            failure: Some(Failure::Timeout),
-        },
-    );
-    let command = rx.try_recv().unwrap();
-    assert_eq!(command["text"], "原文");
-    assert_eq!(command["failure"], "AHATYPE_TIMEOUT");
-    assert_eq!(c.view.status, "inserting");
-}
+    {
+        let (mut c, mut rx) = ready();
+        c.start_gesture(Some(Gesture::ShortPress)).unwrap();
+        let old = finish(&mut c);
+        c.pending_processing.take();
+        c.start().unwrap();
+        let current = c.view.session_id.clone();
+        drain(&mut rx);
+        c.processed(
+            &old,
+            Processed {
+                text: "旧原文".into(),
+                failure: Some(Failure::Timeout),
+            },
+        );
+        assert!(rx.try_recv().is_err());
+        assert_eq!(c.view.session_id, current);
+        assert!(c.view.text.is_empty());
+        assert_eq!(c.view.deferred_transcripts[0].preview, "旧原文");
+        c.cancel().unwrap();
+        drain(&mut rx);
+        c.start_gesture(Some(Gesture::ShortPress)).unwrap();
+        let id = finish(&mut c);
+        drain(&mut rx);
+        c.processed(
+            &id,
+            Processed {
+                text: "原文".into(),
+                failure: Some(Failure::Timeout),
+            },
+        );
+        let command = rx.try_recv().unwrap();
+        assert_eq!(command["text"], "原文");
+        assert_eq!(command["failure"], "AHATYPE_TIMEOUT");
+        assert_eq!(c.view.status, "inserting");
+    }
 
-#[test]
-fn review_and_older_helper_do_not_start_cloud() {
-    let (mut c, mut rx) = ready();
-    c.start_gesture(Some(Gesture::ShortPress)).unwrap();
-    let id = c.view.session_id.clone().unwrap();
-    c.stop().unwrap();
-    c.native_event(json!({"type":"final","sessionId":id,"text":"需要核对","requiresReview":true}));
-    assert!(c.pending_processing.is_none());
-    assert_eq!(drain(&mut rx), ["start", "stop"]);
-    c.view.supports_processed_text = false;
-    c.start_gesture(Some(Gesture::ShortPress)).unwrap();
-    finish(&mut c);
-    assert!(c.pending_processing.is_none());
-    assert_eq!(drain(&mut rx), ["start", "stop", "insert"]);
-    assert_eq!(
-        c.view.processing_error.as_deref(),
-        Some("AHATYPE_HELPER_UPDATE_REQUIRED")
-    );
+    {
+        let (mut c, mut rx) = ready();
+        c.start_gesture(Some(Gesture::ShortPress)).unwrap();
+        let id = c.view.session_id.clone().unwrap();
+        c.stop().unwrap();
+        c.native_event(
+            json!({"type":"final","sessionId":id,"text":"需要核对","requiresReview":true}),
+        );
+        assert!(c.pending_processing.is_none());
+        assert_eq!(drain(&mut rx), ["start", "stop"]);
+        c.view.supports_processed_text = false;
+        c.start_gesture(Some(Gesture::ShortPress)).unwrap();
+        finish(&mut c);
+        assert!(c.pending_processing.is_none());
+        assert_eq!(drain(&mut rx), ["start", "stop", "insert"]);
+        assert_eq!(
+            c.view.processing_error.as_deref(),
+            Some("AHATYPE_HELPER_UPDATE_REQUIRED")
+        );
+    }
 }

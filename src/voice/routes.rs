@@ -119,7 +119,7 @@ pub fn validate_store(store: &Store) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn presets_bind_exact_transport_and_do_not_infer_host_actions_from_custom_keys() {
+    fn transport_and_persisted_policies_require_valid_routes() {
         for (preset, action) in [
             (Preset::SystemDictation, Action::Consumer { usage: 207 }),
             (Preset::AppTranscription, shortcut(109)),
@@ -146,9 +146,7 @@ mod tests {
             };
             assert!(settings.validate(&shortcut(109)).is_err());
         }
-    }
-    #[test]
-    fn cloud_policies_are_persistable_and_corrupt_route_stores_do_not_arm() {
+
         let mut edit = Edit {
             baseline: None,
             settings: Settings {
