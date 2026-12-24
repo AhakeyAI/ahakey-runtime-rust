@@ -3,131 +3,77 @@ use crate::voice::initialization::{Edit, Preview, Request};
 use serde_json::{Value, json};
 
 #[tokio::test]
-async fn initialization_authenticated_ipc_returns_durable_operation_events() {
-    let (_dir, runtime, memory) = open().await;
-    initialize_memory(&memory, 2);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(crate::ipc::serve(
-        listener,
-        runtime.clone(),
-        "test-token".into(),
-    ));
-    let mut client = setup_rpc::Client::open(&endpoint).await;
-    let prepare = json!({"action":"prepare","deviceId":"k1"});
-    assert!(schema("VoiceInitializationRequest", &prepare));
-    assert_eq!(
-        client.call("voice.initialize", prepare.clone()).await["error"]["data"]["code"],
-        "PERMISSION_DENIED"
-    );
-    let hello = client.hello().await;
-    assert!(
-        hello["result"]["methods"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("voice.initialize"))
-    );
-    client.subscribe().await;
-    assert_eq!(
-        client
+async fn initialization_ipc_durability_and_idempotence() {
+    {
+        let (_dir, runtime, memory) = open().await;
+        initialize_memory(&memory, 2);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(crate::ipc::serve(
+            listener,
+            runtime.clone(),
+            "test-token".into(),
+        ));
+        let mut client = setup_rpc::Client::open(&endpoint).await;
+        let prepare = json!({"action":"prepare","deviceId":"k1"});
+        assert!(schema("VoiceInitializationRequest", &prepare));
+        assert_eq!(
+            client.call("voice.initialize", prepare.clone()).await["error"]["data"]["code"],
+            "PERMISSION_DENIED"
+        );
+        let hello = client.hello().await;
+        assert!(
+            hello["result"]["methods"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("voice.initialize"))
+        );
+        client.subscribe().await;
+        assert_eq!(
+            client
+                .call(
+                    "voice.initialize",
+                    json!({"action":"prepare","deviceId":"k1","extra":true})
+                )
+                .await["error"]["data"]["code"],
+            "INVALID_PARAMS"
+        );
+        let proposal = client.call("voice.initialize", prepare).await;
+        let plan: Preview = serde_json::from_value(proposal["result"].clone()).unwrap();
+        let response = client
             .call(
                 "voice.initialize",
-                json!({"action":"prepare","deviceId":"k1","extra":true})
+                json!({"action":"initialize","request":edit(&plan,"ipc-initialize")}),
             )
-            .await["error"]["data"]["code"],
-        "INVALID_PARAMS"
-    );
-    let proposal = client.call("voice.initialize", prepare).await;
-    let plan: Preview = serde_json::from_value(proposal["result"].clone()).unwrap();
-    let response = client
-        .call(
-            "voice.initialize",
-            json!({"action":"initialize","request":edit(&plan,"ipc-initialize")}),
-        )
-        .await;
-    assert_eq!(response["result"]["operationId"], "ipc-initialize");
-    assert_eq!(done(&runtime, "ipc-initialize").await.status, "completed");
-    let op = client
-        .call("operation.get", json!({"operationId":"ipc-initialize"}))
-        .await;
-    assert!(schema("Operation", &op["result"]));
-    assert_eq!(
-        op["result"]["voiceInitialization"]["verifiedConnectionId"],
-        plan.connection_id
-    );
-    assert!(
-        client
-            .events
-            .iter()
-            .any(|event| event["params"]["type"] == "operation.changed"
-                && event["params"]["data"]["voiceInitialization"].is_object())
-    );
-    let verify =
-        json!({"action":"verify","operationId":"ipc-initialize","connectionId":plan.connection_id});
-    assert!(schema("VoiceInitializationRequest", &verify));
-    assert_eq!(
-        client.call("voice.initialize", verify).await["result"]["voiceInitialization"]["recovered"],
-        true
-    );
-    drop(client);
-    runtime.shutdown().await;
-    server.abort();
-}
-
-fn initialize_memory(memory: &Arc<Mutex<Memory>>, voice: u8) {
-    let mut m = memory.lock().unwrap();
-    m.legacy_state = Some(voice);
-    m.initialization = Some(InitializationMemory {
-        state: 4,
-        ..Default::default()
-    });
-}
-async fn preview(runtime: &Runtime) -> Preview {
-    serde_json::from_value(
-        runtime
-            .voice_initialization(Request::Prepare {
-                device_id: "k1".into(),
-            })
-            .await
-            .unwrap(),
-    )
-    .unwrap()
-}
-fn edit(plan: &Preview, id: &str) -> Edit {
-    Edit {
-        operation_id: id.into(),
-        device_id: plan.device_id.clone(),
-        connection_id: plan.connection_id.clone(),
-        baseline: plan.baseline.clone(),
-        confirmed: true,
+            .await;
+        assert_eq!(response["result"]["operationId"], "ipc-initialize");
+        assert_eq!(done(&runtime, "ipc-initialize").await.status, "completed");
+        let op = client
+            .call("operation.get", json!({"operationId":"ipc-initialize"}))
+            .await;
+        assert!(schema("Operation", &op["result"]));
+        assert_eq!(
+            op["result"]["voiceInitialization"]["verifiedConnectionId"],
+            plan.connection_id
+        );
+        assert!(
+            client
+                .events
+                .iter()
+                .any(|event| event["params"]["type"] == "operation.changed"
+                    && event["params"]["data"]["voiceInitialization"].is_object())
+        );
+        let verify = json!({"action":"verify","operationId":"ipc-initialize","connectionId":plan.connection_id});
+        assert!(schema("VoiceInitializationRequest", &verify));
+        assert_eq!(
+            client.call("voice.initialize", verify).await["result"]["voiceInitialization"]["recovered"],
+            true
+        );
+        drop(client);
+        runtime.shutdown().await;
+        server.abort();
     }
-}
-fn schema(name: &str, value: &Value) -> bool {
-    let schema: Value =
-        serde_json::from_str(include_str!("../../../../contracts/runtime-v1/schema.json")).unwrap();
-    jsonschema::validator_for(&json!({"$ref":format!("#/$defs/{name}"),"$defs":schema["$defs"]}))
-        .unwrap()
-        .is_valid(value)
-}
-async fn connection(runtime: &Runtime) -> String {
-    tokio::time::timeout(Duration::from_secs(4), async {
-        loop {
-            let snapshot = runtime.subscribe().await.0;
-            if snapshot["devices"][0]["connectionState"] == "ready" {
-                return snapshot["devices"][0]["information"]["connectionId"]
-                    .as_str()
-                    .unwrap()
-                    .into();
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap()
-}
 
-#[tokio::test]
-async fn initialization_preserves_sources_confirms_all_modes_and_deduplicates() {
     for source in [0, 2, 3] {
         let (_dir, runtime, memory) = open().await;
         initialize_memory(&memory, source);
@@ -207,8 +153,60 @@ async fn initialization_preserves_sources_confirms_all_modes_and_deduplicates() 
     }
 }
 
+fn initialize_memory(memory: &Arc<Mutex<Memory>>, voice: u8) {
+    let mut m = memory.lock().unwrap();
+    m.legacy_state = Some(voice);
+    m.initialization = Some(InitializationMemory {
+        state: 4,
+        ..Default::default()
+    });
+}
+async fn preview(runtime: &Runtime) -> Preview {
+    serde_json::from_value(
+        runtime
+            .voice_initialization(Request::Prepare {
+                device_id: "k1".into(),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap()
+}
+fn edit(plan: &Preview, id: &str) -> Edit {
+    Edit {
+        operation_id: id.into(),
+        device_id: plan.device_id.clone(),
+        connection_id: plan.connection_id.clone(),
+        baseline: plan.baseline.clone(),
+        confirmed: true,
+    }
+}
+fn schema(name: &str, value: &Value) -> bool {
+    let schema: Value =
+        serde_json::from_str(include_str!("../../../../contracts/runtime-v1/schema.json")).unwrap();
+    jsonschema::validator_for(&json!({"$ref":format!("#/$defs/{name}"),"$defs":schema["$defs"]}))
+        .unwrap()
+        .is_valid(value)
+}
+async fn connection(runtime: &Runtime) -> String {
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let snapshot = runtime.subscribe().await.0;
+            if snapshot["devices"][0]["connectionState"] == "ready" {
+                return snapshot["devices"][0]["information"]["connectionId"]
+                    .as_str()
+                    .unwrap()
+                    .into();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
-async fn initialization_refuses_changed_sources_before_begin_and_commit() {
+async fn initialization_guards_sources_storage_and_uncertain_commits() {
     for after_begin in [false, true] {
         let (_dir, runtime, memory) = open().await;
         initialize_memory(&memory, 3);
@@ -242,9 +240,69 @@ async fn initialization_refuses_changed_sources_before_begin_and_commit() {
         }
         runtime.shutdown().await;
     }
+
+    initialization_lost_commit_is_verified_without_republishing_even_after_restart().await;
+
+    {
+        let (dir, runtime, memory) = open().await;
+        initialize_memory(&memory, 3);
+        let plan = preview(&runtime).await;
+        let mut speech = enable_voice(&runtime).await;
+        tap(&runtime, 109).await;
+        assert_eq!(
+            runtime
+                .voice_initialization(Request::Initialize {
+                    request: edit(&plan, "active")
+                })
+                .await
+                .unwrap_err()
+                .0,
+            "VOICE_BUSY"
+        );
+        runtime
+            .control_voice("cancel", runtime.voice().await.session_id.as_deref())
+            .await
+            .unwrap();
+        while speech.try_recv().is_ok() {}
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        memory.lock().unwrap().initialization.as_mut().unwrap().gate =
+            Some((entered.clone(), release.clone()));
+        runtime
+            .voice_initialization(Request::Initialize {
+                request: edit(&plan, "blocked"),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), entered.notified())
+            .await
+            .unwrap();
+        tap(&runtime, 109).await;
+        assert!(speech.try_recv().is_err());
+        assert_ne!(runtime.voice().await.status, "recording");
+        release.notify_one();
+        assert_eq!(done(&runtime, "blocked").await.status, "completed");
+        initialize_memory(&memory, 3);
+        let plan = preview(&runtime).await;
+        let path = dir.path().join("state.json");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let count = memory.lock().unwrap().writes.len();
+        assert_eq!(
+            runtime
+                .voice_initialization(Request::Initialize {
+                    request: edit(&plan, "storage")
+                })
+                .await
+                .unwrap_err()
+                .0,
+            "STORAGE_ERROR"
+        );
+        assert_eq!(memory.lock().unwrap().writes.len(), count);
+        runtime.shutdown().await;
+    }
 }
 
-#[tokio::test]
 async fn initialization_lost_commit_is_verified_without_republishing_even_after_restart() {
     for disconnected in [false, true] {
         let (dir, runtime, memory) = open().await;
@@ -334,64 +392,4 @@ async fn initialization_lost_commit_is_verified_without_republishing_even_after_
         assert_eq!(memory.lock().unwrap().writes.len(), writes);
         runtime.shutdown().await;
     }
-}
-
-#[tokio::test]
-async fn initialization_blocks_voice_during_publication_and_refuses_storage_failure() {
-    let (dir, runtime, memory) = open().await;
-    initialize_memory(&memory, 3);
-    let plan = preview(&runtime).await;
-    let mut speech = enable_voice(&runtime).await;
-    tap(&runtime, 109).await;
-    assert_eq!(
-        runtime
-            .voice_initialization(Request::Initialize {
-                request: edit(&plan, "active")
-            })
-            .await
-            .unwrap_err()
-            .0,
-        "VOICE_BUSY"
-    );
-    runtime
-        .control_voice("cancel", runtime.voice().await.session_id.as_deref())
-        .await
-        .unwrap();
-    while speech.try_recv().is_ok() {}
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let release = Arc::new(tokio::sync::Notify::new());
-    memory.lock().unwrap().initialization.as_mut().unwrap().gate =
-        Some((entered.clone(), release.clone()));
-    runtime
-        .voice_initialization(Request::Initialize {
-            request: edit(&plan, "blocked"),
-        })
-        .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), entered.notified())
-        .await
-        .unwrap();
-    tap(&runtime, 109).await;
-    assert!(speech.try_recv().is_err());
-    assert_ne!(runtime.voice().await.status, "recording");
-    release.notify_one();
-    assert_eq!(done(&runtime, "blocked").await.status, "completed");
-    initialize_memory(&memory, 3);
-    let plan = preview(&runtime).await;
-    let path = dir.path().join("state.json");
-    std::fs::remove_file(&path).unwrap();
-    std::fs::create_dir(&path).unwrap();
-    let count = memory.lock().unwrap().writes.len();
-    assert_eq!(
-        runtime
-            .voice_initialization(Request::Initialize {
-                request: edit(&plan, "storage")
-            })
-            .await
-            .unwrap_err()
-            .0,
-        "STORAGE_ERROR"
-    );
-    assert_eq!(memory.lock().unwrap().writes.len(), count);
-    runtime.shutdown().await;
 }

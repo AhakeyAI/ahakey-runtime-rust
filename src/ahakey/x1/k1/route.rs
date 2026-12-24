@@ -176,8 +176,8 @@ mod tests {
             read_status: Some(0),
         }
     }
-    #[test]
-    fn native_route_records_validate_kind_length_padding_and_consumer_range() {
+    #[tokio::test]
+    async fn route_slices_require_valid_records_projection_crc_and_selector() {
         for usage in [1, 0xcf, 0x3ff] {
             let route = Route::consumer(usage).unwrap();
             assert_eq!(Route::parse(&route.serialized()).unwrap(), route);
@@ -196,9 +196,23 @@ mod tests {
             assert!(Route::parse(&bad).is_err(), "field {at}");
         }
         assert!(Route::parse(&ordinary[..101]).is_err());
-    }
-    #[tokio::test]
-    async fn each_mode_reads_six_crc_checked_twenty_byte_slices_and_reveals_consumer_projection() {
+
+        {
+            let route = Route::consumer(0xcf).unwrap();
+            let mut key = projection();
+            key.raw_binding[..3].copy_from_slice(&[0x73, 1, 109]);
+            assert_eq!(
+                route.apply(&mut key).unwrap_err().0,
+                "CONFIGURATION_CHANGED"
+            );
+            let mut bytes = [0; 102];
+            bytes[..5].copy_from_slice(&[0, 3, 0x73, 1, 109]);
+            let route = Route::parse(&bytes).unwrap();
+            assert!(route.apply(&mut key).is_ok());
+            key.read_status = Some(2);
+            assert!(route.apply(&mut key).is_err());
+        }
+
         for mode in 0..4 {
             let mut io = Device::consumer();
             let route = read_mode(&mut io, mode).await.unwrap();
@@ -213,9 +227,7 @@ mod tests {
             assert_eq!(key.action, Some(Action::Consumer { usage: 0xcf }));
             assert_eq!(key.description.as_deref(), Some("Voice"));
         }
-    }
-    #[tokio::test]
-    async fn bad_slices_rejections_and_changed_crc_never_become_legacy_or_disabled() {
+
         for damage in [
             "nonce", "mode", "offset", "length", "crc", "changed", "payload", "ack", "rejected",
         ] {
@@ -235,56 +247,40 @@ mod tests {
         let mut io = Device::consumer();
         assert!(read_mode(&mut io, 4).await.is_err());
         assert!(io.queries.is_empty());
-    }
-    #[test]
-    fn route_and_ordinary_projection_must_describe_the_same_fact() {
-        let route = Route::consumer(0xcf).unwrap();
-        let mut key = projection();
-        key.raw_binding[..3].copy_from_slice(&[0x73, 1, 109]);
-        assert_eq!(
-            route.apply(&mut key).unwrap_err().0,
-            "CONFIGURATION_CHANGED"
-        );
-        let mut bytes = [0; 102];
-        bytes[..5].copy_from_slice(&[0, 3, 0x73, 1, 109]);
-        let route = Route::parse(&bytes).unwrap();
-        assert!(route.apply(&mut key).is_ok());
-        key.read_status = Some(2);
-        assert!(route.apply(&mut key).is_err());
-    }
-    #[tokio::test]
-    async fn binary_route_replies_survive_notification_fragmentation_and_ignore_stale_selectors() {
-        use btleplug::api::{ValueNotification, bleuuid::uuid_from_u16};
-        use futures_util::{StreamExt, stream};
-        let request = frame(0x9e, &[1, 0x10, 0xaa, 0xbb, 0xcc, 0xdd, 3, 0, 20]);
-        let mut io = Device::consumer();
-        let reply = io.query(&request).await.unwrap();
-        for size in [1, 20] {
-            let mut stale = reply.clone();
-            stale[11] = 20;
-            let bytes = [stale, reply.clone()].concat();
-            let values = bytes
-                .chunks(size)
-                .map(|v| ValueNotification {
-                    service_uuid: uuid_from_u16(0x7340),
-                    uuid: uuid_from_u16(0x7344),
-                    value: v.to_vec(),
-                })
-                .collect::<Vec<_>>();
-            let mut notifications = super::super::super::notifications::Notifications::new(
-                Box::pin(stream::iter(values).chain(stream::pending())),
-                Box::pin(stream::pending()),
-            );
-            assert_eq!(
-                tokio::time::timeout(
-                    std::time::Duration::from_millis(100),
-                    notifications.response(&request)
-                )
-                .await
-                .unwrap()
-                .unwrap(),
-                reply
-            );
+
+        {
+            use btleplug::api::{ValueNotification, bleuuid::uuid_from_u16};
+            use futures_util::{StreamExt, stream};
+            let request = frame(0x9e, &[1, 0x10, 0xaa, 0xbb, 0xcc, 0xdd, 3, 0, 20]);
+            let mut io = Device::consumer();
+            let reply = io.query(&request).await.unwrap();
+            for size in [1, 20] {
+                let mut stale = reply.clone();
+                stale[11] = 20;
+                let bytes = [stale, reply.clone()].concat();
+                let values = bytes
+                    .chunks(size)
+                    .map(|v| ValueNotification {
+                        service_uuid: uuid_from_u16(0x7340),
+                        uuid: uuid_from_u16(0x7344),
+                        value: v.to_vec(),
+                    })
+                    .collect::<Vec<_>>();
+                let mut notifications = super::super::super::notifications::Notifications::new(
+                    Box::pin(stream::iter(values).chain(stream::pending())),
+                    Box::pin(stream::pending()),
+                );
+                assert_eq!(
+                    tokio::time::timeout(
+                        std::time::Duration::from_millis(100),
+                        notifications.response(&request)
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                    reply
+                );
+            }
         }
     }
 }

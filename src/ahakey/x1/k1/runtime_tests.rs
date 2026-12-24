@@ -78,101 +78,337 @@ async fn tap(runtime: &Arc<Runtime>, usage: u32) {
 }
 
 #[tokio::test]
-async fn host_choices_commit_with_verified_save_and_survive_restart_without_arming_custom_f18() {
-    use crate::voice::routes::{Preset, shortcut};
-    let (dir, runtime, memory) = open().await;
-    let mut commands = enable_voice(&runtime).await;
-    let mut edit = request(&runtime, "explicit-custom", shortcut(109)).await;
-    edit.voice = Some(voice_edit(Preset::Custom, None));
-    runtime.apply_keymap(edit).await.unwrap();
-    assert_eq!(done(&runtime, "explicit-custom").await.status, "completed");
-    assert_eq!(
-        runtime.voice().await.applied_route.unwrap().settings.preset,
-        Preset::Custom
-    );
-    tap(&runtime, 109).await;
-    assert!(commands.try_recv().is_err());
-    assert_ne!(runtime.voice().await.status, "recording");
-    let before = runtime.voice().await.routes["k1"][&2].clone();
-    let mut edit = request(&runtime, "explicit-app", shortcut(109)).await;
-    edit.voice = Some(voice_edit(Preset::AppTranscription, Some(before)));
-    runtime.apply_keymap(edit).await.unwrap();
-    assert_eq!(done(&runtime, "explicit-app").await.status, "completed");
-    tap(&runtime, 109).await;
-    assert_eq!(commands.recv().await.unwrap()["command"], "start");
-    assert_eq!(
-        runtime.voice().await.gesture,
-        Some(crate::voice::Gesture::ShortPress)
-    );
-    assert_eq!(
-        runtime
-            .voice()
+async fn host_policies_require_verified_save_and_cloud_authorization() {
+    {
+        use crate::voice::routes::{Preset, shortcut};
+        let (dir, runtime, memory) = open().await;
+        let mut commands = enable_voice(&runtime).await;
+        let mut edit = request(&runtime, "explicit-custom", shortcut(109)).await;
+        edit.voice = Some(voice_edit(Preset::Custom, None));
+        runtime.apply_keymap(edit).await.unwrap();
+        assert_eq!(done(&runtime, "explicit-custom").await.status, "completed");
+        assert_eq!(
+            runtime.voice().await.applied_route.unwrap().settings.preset,
+            Preset::Custom
+        );
+        tap(&runtime, 109).await;
+        assert!(commands.try_recv().is_err());
+        assert_ne!(runtime.voice().await.status, "recording");
+        let before = runtime.voice().await.routes["k1"][&2].clone();
+        let mut edit = request(&runtime, "explicit-app", shortcut(109)).await;
+        edit.voice = Some(voice_edit(Preset::AppTranscription, Some(before)));
+        runtime.apply_keymap(edit).await.unwrap();
+        assert_eq!(done(&runtime, "explicit-app").await.status, "completed");
+        tap(&runtime, 109).await;
+        assert_eq!(commands.recv().await.unwrap()["command"], "start");
+        assert_eq!(
+            runtime.voice().await.gesture,
+            Some(crate::voice::Gesture::ShortPress)
+        );
+        assert_eq!(
+            runtime
+                .voice()
+                .await
+                .applied_route
+                .unwrap()
+                .settings
+                .policy
+                .long_press_threshold_ms,
+            700
+        );
+        assert_eq!(runtime.voice().await.routes["k1"].len(), 1);
+        assert!(memory.lock().unwrap().writes.iter().all(|w| w[2] == 4)); // Only host choice changed.
+        runtime.shutdown().await;
+        let reopened = Runtime::open(dir.path().join("journal.json"))
             .await
-            .applied_route
-            .unwrap()
-            .settings
-            .policy
-            .long_press_threshold_ms,
-        700
-    );
-    assert_eq!(runtime.voice().await.routes["k1"].len(), 1);
-    assert!(memory.lock().unwrap().writes.iter().all(|w| w[2] == 4)); // Only host choice changed.
-    runtime.shutdown().await;
-    let reopened = Runtime::open(dir.path().join("journal.json"))
+            .unwrap();
+        // Use the actual journal filename selected by open(), asserted below by the test helper.
+        drop(reopened);
+    }
+
+    {
+        use crate::voice::routes::{Preset, shortcut};
+        let (_dir, runtime, memory) = open().await;
+        let mut edit = request(&runtime, "first-policy", shortcut(109)).await;
+        edit.voice = Some(voice_edit(Preset::AppTranscription, None));
+        runtime.apply_keymap(edit).await.unwrap();
+        assert_eq!(done(&runtime, "first-policy").await.status, "completed");
+        let original = runtime.voice().await.routes.clone();
+        let written = memory.lock().unwrap().writes.len();
+        let mut stale = request(&runtime, "stale-policy", shortcut(109)).await;
+        stale.voice = Some(voice_edit(Preset::Custom, None));
+        runtime.apply_keymap(stale).await.unwrap();
+        assert_eq!(
+            done(&runtime, "stale-policy").await.error_code.as_deref(),
+            Some("VOICE_ROUTE_CONFLICT")
+        );
+        assert_eq!(
+            runtime
+                .operation("stale-policy")
+                .await
+                .unwrap()
+                .voice_conflict
+                .unwrap()
+                .current
+                .unwrap(),
+            original["k1"][&2]
+        );
+        assert_eq!(memory.lock().unwrap().writes.len(), written);
+        assert_eq!(runtime.voice().await.routes, original);
+        // A separate session exercises failed hardware persistence, not an invalidated cache.
+        runtime.shutdown().await;
+        let (_dir, runtime, memory) = open().await;
+        let mut fail = request(
+            &runtime,
+            "failed-policy",
+            crate::configuration::Action::Consumer { usage: 207 },
+        )
+        .await;
+        fail.voice = Some(voice_edit(Preset::SystemDictation, None));
+        memory.lock().unwrap().revert = true;
+        runtime.apply_keymap(fail).await.unwrap();
+        assert_eq!(done(&runtime, "failed-policy").await.status, "paused");
+        assert!(runtime.voice().await.routes.is_empty());
+        runtime.shutdown().await;
+    }
+
+    cloud_policy_requires_account_before_device_writes_and_processes_the_physical_key_once().await;
+}
+
+async fn cloud_policy_requires_account_before_device_writes_and_processes_the_physical_key_once() {
+    use crate::cloud::{Failure, Gateway, Request};
+    use crate::voice::routes::{Preset, shortcut};
+    use serde_json::{Value, json};
+    struct Cloud;
+    #[async_trait::async_trait]
+    impl Gateway for Cloud {
+        async fn request(
+            &self,
+            path: &str,
+            body: Option<Value>,
+            _: Option<&str>,
+        ) -> std::result::Result<Value, Failure> {
+            match path {
+                "api/v1/auth/login" => Ok(json!({"token":"synthetic-token"})),
+                "api/v1/auth/users/me" => Ok(json!({"token_valid_until":"2099-01-01T00:00:00Z"})),
+                "api/v1/typeless/process" => {
+                    assert_eq!(body, Some(json!({"text":"local original"})));
+                    Ok(json!({"text":"processed result"}))
+                }
+                _ => panic!("unexpected cloud route"),
+            }
+        }
+    }
+    let (_dir, runtime, memory) = open_with_gateway(Some(Arc::new(Cloud))).await;
+    for (id, expected) in [
+        ("disabled-cloud", "AHATYPE_DISABLED"),
+        ("logged-out-cloud", "AHATYPE_LOGIN_REQUIRED"),
+    ] {
+        let mut edit = request(&runtime, id, shortcut(109)).await;
+        let mut host = voice_edit(Preset::AppTranscription, None);
+        host.settings.policy.short_press_aha_type = true;
+        edit.voice = Some(host);
+        runtime.apply_keymap(edit).await.unwrap();
+        assert_eq!(
+            done(&runtime, id).await.error_code.as_deref(),
+            Some(expected)
+        );
+        assert!(memory.lock().unwrap().writes.is_empty());
+        runtime.read_configuration("k1").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if runtime
+                    .configuration("k1")
+                    .await
+                    .unwrap()
+                    .read
+                    .as_ref()
+                    .is_some_and(|r| r.status == "completed")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
         .await
         .unwrap();
-    // Use the actual journal filename selected by open(), asserted below by the test helper.
-    drop(reopened);
-}
-
-#[tokio::test]
-async fn stale_host_choice_and_failed_save_never_replace_applied_policies() {
-    use crate::voice::routes::{Preset, shortcut};
-    let (_dir, runtime, memory) = open().await;
-    let mut edit = request(&runtime, "first-policy", shortcut(109)).await;
-    edit.voice = Some(voice_edit(Preset::AppTranscription, None));
-    runtime.apply_keymap(edit).await.unwrap();
-    assert_eq!(done(&runtime, "first-policy").await.status, "completed");
-    let original = runtime.voice().await.routes.clone();
-    let written = memory.lock().unwrap().writes.len();
-    let mut stale = request(&runtime, "stale-policy", shortcut(109)).await;
-    stale.voice = Some(voice_edit(Preset::Custom, None));
-    runtime.apply_keymap(stale).await.unwrap();
-    assert_eq!(
-        done(&runtime, "stale-policy").await.error_code.as_deref(),
-        Some("VOICE_ROUTE_CONFLICT")
-    );
-    assert_eq!(
         runtime
-            .operation("stale-policy")
+            .control_ahatype(Request::SetEnabled { enabled: true })
             .await
-            .unwrap()
-            .voice_conflict
-            .unwrap()
-            .current
-            .unwrap(),
-        original["k1"][&2]
-    );
-    assert_eq!(memory.lock().unwrap().writes.len(), written);
-    assert_eq!(runtime.voice().await.routes, original);
-    // A separate session exercises failed hardware persistence, not an invalidated cache.
-    runtime.shutdown().await;
-    let (_dir, runtime, memory) = open().await;
-    let mut fail = request(
-        &runtime,
-        "failed-policy",
-        crate::configuration::Action::Consumer { usage: 207 },
-    )
-    .await;
-    fail.voice = Some(voice_edit(Preset::SystemDictation, None));
-    memory.lock().unwrap().revert = true;
-    runtime.apply_keymap(fail).await.unwrap();
-    assert_eq!(done(&runtime, "failed-policy").await.status, "paused");
-    assert!(runtime.voice().await.routes.is_empty());
+            .unwrap();
+    }
+    runtime
+        .control_ahatype(Request::Login {
+            phone: "test-phone".into(),
+            password: "test-password".into(),
+        })
+        .await
+        .unwrap();
+    let mut commands = enable_voice(&runtime).await;
+    runtime.voice_event(json!({"type":"permissions","microphone":"granted","speech":"granted","accessibility":true,"supportsProcessedText":true})).await;
+    let mut preferences = runtime.voice().await.preferences;
+    preferences.auto_insert = true;
+    runtime.configure_voice(preferences).await.unwrap();
+    let mut edit = request(&runtime, "cloud-ready", shortcut(109)).await;
+    let mut host = voice_edit(Preset::AppTranscription, None);
+    host.settings.policy.short_press_aha_type = true;
+    edit.voice = Some(host);
+    runtime.apply_keymap(edit).await.unwrap();
+    assert_eq!(done(&runtime, "cloud-ready").await.status, "completed");
+    tap(&runtime, 109).await;
+    let start = commands.recv().await.unwrap();
+    assert_eq!(start["command"], "start");
+    runtime
+        .control_ahatype(Request::SetEnabled { enabled: false })
+        .await
+        .unwrap();
+    tap(&runtime, 109).await;
+    assert_eq!(commands.recv().await.unwrap()["command"], "stop");
+    let event = json!({"type":"final","sessionId":start["sessionId"],"text":"local original"});
+    runtime.voice_event(event.clone()).await;
+    assert_eq!(commands.recv().await.unwrap()["command"], "processing");
+    let resolve = tokio::time::timeout(Duration::from_secs(2), commands.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolve["command"], "resolve");
+    assert_eq!(resolve["text"], "processed result");
+    assert_eq!(resolve["autoInsert"], true);
+    runtime.voice_event(event).await;
+    assert!(commands.try_recv().is_err());
     runtime.shutdown().await;
 }
 
 #[tokio::test]
+async fn consumer_mode_selection_conflicts_and_commit_recovery() {
+    fn_mapping_tracks_confirmed_mode_and_ignores_old_helper_replies().await;
+
+    {
+        use crate::configuration::Action;
+        let (_dir, runtime, memory) = open().await;
+        for (id, action) in [
+            ("consumer", Action::Consumer { usage: 0xcf }),
+            (
+                "native",
+                Action::Shortcut {
+                    modifiers: vec![],
+                    key_code: 109,
+                },
+            ),
+        ] {
+            runtime
+                .apply_keymap(request(&runtime, id, action.clone()).await)
+                .await
+                .unwrap();
+            let op = done(&runtime, id).await;
+            assert_eq!(op.status, "completed", "{op:?}");
+            let doc = runtime.configuration("k1").await.unwrap();
+            assert_eq!(
+                crate::configuration::keymap::KeyValue::read(doc.readback.as_ref().unwrap(), 2, 0)
+                    .unwrap()
+                    .action,
+                action
+            );
+            assert!(
+                memory
+                    .lock()
+                    .unwrap()
+                    .routes
+                    .iter()
+                    .enumerate()
+                    .all(|(mode, bytes)| mode == 2 || *bytes == f18_route())
+            );
+        }
+        assert!(
+            memory
+                .lock()
+                .unwrap()
+                .writes
+                .iter()
+                .filter(|q| q[2] == 0x9e)
+                .all(|q| if q[4] == 0x20 { q[5] == 2 } else { q[9] == 2 })
+        );
+        runtime.shutdown().await;
+    }
+
+    {
+        use crate::configuration::Action;
+        let (_dir, runtime, memory) = open().await;
+        let proposal = request(&runtime, "stale", Action::Consumer { usage: 0xcf }).await;
+        memory.lock().unwrap().routes[2] = Route::consumer(0xcf).unwrap().serialized();
+        runtime.apply_keymap(proposal).await.unwrap();
+        let op = done(&runtime, "stale").await;
+        assert_eq!(op.error_code.as_deref(), Some("CONFIGURATION_CONFLICT"));
+        assert!(memory.lock().unwrap().writes.is_empty());
+        runtime.shutdown().await;
+        let (_other_dir, runtime, memory) = open().await;
+        memory.lock().unwrap().revert = true;
+        runtime
+            .apply_keymap(request(&runtime, "revert", Action::Consumer { usage: 0xcf }).await)
+            .await
+            .unwrap();
+        let op = done(&runtime, "revert").await;
+        assert_eq!(
+            op.error_code.as_deref(),
+            Some("CONFIGURATION_VERIFY_FAILED")
+        );
+        assert_ne!(op.status, "completed");
+        runtime.shutdown().await;
+    }
+
+    {
+        let (_dir, runtime, memory) = open().await;
+        memory.lock().unwrap().lose_commit = true;
+        runtime
+            .apply_keymap(
+                request(
+                    &runtime,
+                    "lost",
+                    crate::configuration::Action::Consumer { usage: 0xcf },
+                )
+                .await,
+            )
+            .await
+            .unwrap();
+        let op = done(&runtime, "lost").await;
+        assert_ne!(op.status, "completed");
+        let commits = || {
+            memory
+                .lock()
+                .unwrap()
+                .writes
+                .iter()
+                .filter(|q| q[2] == 0x9e && q[4] == 0x22)
+                .count()
+        };
+        assert_eq!(commits(), 1);
+        runtime.connect("k1", true).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                if runtime
+                    .configuration("k1")
+                    .await
+                    .unwrap()
+                    .readback
+                    .is_some()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        runtime.resume_operation("lost").await.unwrap();
+        let op = done(&runtime, "lost").await;
+        assert_eq!(op.status, "completed", "{op:?}");
+        assert_eq!(commits(), 1);
+        runtime.shutdown().await;
+    }
+
+    untouched_mode_guards_are_journaled_and_rechecked_after_restart().await;
+}
+
 async fn fn_mapping_tracks_confirmed_mode_and_ignores_old_helper_replies() {
     use crate::voice::{
         function::Status,
@@ -250,6 +486,72 @@ async fn fn_mapping_tracks_confirmed_mode_and_ignores_old_helper_replies() {
         .await
         .unwrap()
         .unwrap();
+}
+
+async fn untouched_mode_guards_are_journaled_and_rechecked_after_restart() {
+    let (dir, runtime, memory) = open().await;
+    memory.lock().unwrap().change_peer = true;
+    runtime
+        .apply_keymap(
+            request(
+                &runtime,
+                "peer",
+                crate::configuration::Action::Consumer { usage: 0xcf },
+            )
+            .await,
+        )
+        .await
+        .unwrap();
+    let operation = done(&runtime, "peer").await;
+    assert_eq!(
+        operation.error_code.as_deref(),
+        Some("CONFIGURATION_VERIFY_FAILED")
+    );
+    let writes = memory.lock().unwrap().writes.len();
+    runtime.shutdown().await;
+    drop(runtime);
+    let restarted = Runtime::open(dir.path().join("state.json")).await.unwrap();
+    restarted
+        .register(
+            AhaKey {
+                device_id: "k1".into(),
+                name: "K1 fixture".into(),
+                hardware: Box::new(Keyboard {
+                    memory: memory.clone(),
+                    pending: None,
+                    generation: 0,
+                }),
+            },
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            if restarted
+                .configuration("k1")
+                .await
+                .unwrap()
+                .readback
+                .is_some()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    restarted.resume_operation("peer").await.unwrap();
+    let operation = done(&restarted, "peer").await;
+    assert_eq!(
+        operation.error_code.as_deref(),
+        Some("CONFIGURATION_CONFLICT")
+    );
+    assert_ne!(operation.status, "completed");
+    assert_eq!(memory.lock().unwrap().writes.len(), writes);
+    restarted.shutdown().await;
 }
 
 struct Memory {
@@ -679,301 +981,6 @@ async fn done(runtime: &Runtime, id: &str) -> crate::operation::Operation {
     .await
     .unwrap()
 }
-#[tokio::test]
-async fn consumer_roundtrip_changes_only_selected_mode_and_reads_the_dedicated_route() {
-    use crate::configuration::Action;
-    let (_dir, runtime, memory) = open().await;
-    for (id, action) in [
-        ("consumer", Action::Consumer { usage: 0xcf }),
-        (
-            "native",
-            Action::Shortcut {
-                modifiers: vec![],
-                key_code: 109,
-            },
-        ),
-    ] {
-        runtime
-            .apply_keymap(request(&runtime, id, action.clone()).await)
-            .await
-            .unwrap();
-        let op = done(&runtime, id).await;
-        assert_eq!(op.status, "completed", "{op:?}");
-        let doc = runtime.configuration("k1").await.unwrap();
-        assert_eq!(
-            crate::configuration::keymap::KeyValue::read(doc.readback.as_ref().unwrap(), 2, 0)
-                .unwrap()
-                .action,
-            action
-        );
-        assert!(
-            memory
-                .lock()
-                .unwrap()
-                .routes
-                .iter()
-                .enumerate()
-                .all(|(mode, bytes)| mode == 2 || *bytes == f18_route())
-        );
-    }
-    assert!(
-        memory
-            .lock()
-            .unwrap()
-            .writes
-            .iter()
-            .filter(|q| q[2] == 0x9e)
-            .all(|q| if q[4] == 0x20 { q[5] == 2 } else { q[9] == 2 })
-    );
-    runtime.shutdown().await;
-}
-#[tokio::test]
-async fn consumer_stale_baseline_and_post_save_reversion_are_not_confirmed() {
-    use crate::configuration::Action;
-    let (_dir, runtime, memory) = open().await;
-    let proposal = request(&runtime, "stale", Action::Consumer { usage: 0xcf }).await;
-    memory.lock().unwrap().routes[2] = Route::consumer(0xcf).unwrap().serialized();
-    runtime.apply_keymap(proposal).await.unwrap();
-    let op = done(&runtime, "stale").await;
-    assert_eq!(op.error_code.as_deref(), Some("CONFIGURATION_CONFLICT"));
-    assert!(memory.lock().unwrap().writes.is_empty());
-    runtime.shutdown().await;
-    let (_other_dir, runtime, memory) = open().await;
-    memory.lock().unwrap().revert = true;
-    runtime
-        .apply_keymap(request(&runtime, "revert", Action::Consumer { usage: 0xcf }).await)
-        .await
-        .unwrap();
-    let op = done(&runtime, "revert").await;
-    assert_eq!(
-        op.error_code.as_deref(),
-        Some("CONFIGURATION_VERIFY_FAILED")
-    );
-    assert_ne!(op.status, "completed");
-    runtime.shutdown().await;
-}
-#[tokio::test]
-async fn lost_consumer_commit_ack_requires_explicit_resume_without_republishing_the_route() {
-    let (_dir, runtime, memory) = open().await;
-    memory.lock().unwrap().lose_commit = true;
-    runtime
-        .apply_keymap(
-            request(
-                &runtime,
-                "lost",
-                crate::configuration::Action::Consumer { usage: 0xcf },
-            )
-            .await,
-        )
-        .await
-        .unwrap();
-    let op = done(&runtime, "lost").await;
-    assert_ne!(op.status, "completed");
-    let commits = || {
-        memory
-            .lock()
-            .unwrap()
-            .writes
-            .iter()
-            .filter(|q| q[2] == 0x9e && q[4] == 0x22)
-            .count()
-    };
-    assert_eq!(commits(), 1);
-    runtime.connect("k1", true).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(4), async {
-        loop {
-            if runtime
-                .configuration("k1")
-                .await
-                .unwrap()
-                .readback
-                .is_some()
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
-    runtime.resume_operation("lost").await.unwrap();
-    let op = done(&runtime, "lost").await;
-    assert_eq!(op.status, "completed", "{op:?}");
-    assert_eq!(commits(), 1);
-    runtime.shutdown().await;
-}
-
-#[tokio::test]
-async fn untouched_mode_guards_are_journaled_and_rechecked_after_restart() {
-    let (dir, runtime, memory) = open().await;
-    memory.lock().unwrap().change_peer = true;
-    runtime
-        .apply_keymap(
-            request(
-                &runtime,
-                "peer",
-                crate::configuration::Action::Consumer { usage: 0xcf },
-            )
-            .await,
-        )
-        .await
-        .unwrap();
-    let operation = done(&runtime, "peer").await;
-    assert_eq!(
-        operation.error_code.as_deref(),
-        Some("CONFIGURATION_VERIFY_FAILED")
-    );
-    let writes = memory.lock().unwrap().writes.len();
-    runtime.shutdown().await;
-    drop(runtime);
-    let restarted = Runtime::open(dir.path().join("state.json")).await.unwrap();
-    restarted
-        .register(
-            AhaKey {
-                device_id: "k1".into(),
-                name: "K1 fixture".into(),
-                hardware: Box::new(Keyboard {
-                    memory: memory.clone(),
-                    pending: None,
-                    generation: 0,
-                }),
-            },
-            None,
-            false,
-        )
-        .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(4), async {
-        loop {
-            if restarted
-                .configuration("k1")
-                .await
-                .unwrap()
-                .readback
-                .is_some()
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
-    restarted.resume_operation("peer").await.unwrap();
-    let operation = done(&restarted, "peer").await;
-    assert_eq!(
-        operation.error_code.as_deref(),
-        Some("CONFIGURATION_CONFLICT")
-    );
-    assert_ne!(operation.status, "completed");
-    assert_eq!(memory.lock().unwrap().writes.len(), writes);
-    restarted.shutdown().await;
-}
-
-#[tokio::test]
-async fn cloud_policy_requires_account_before_device_writes_and_processes_the_physical_key_once() {
-    use crate::cloud::{Failure, Gateway, Request};
-    use crate::voice::routes::{Preset, shortcut};
-    use serde_json::{Value, json};
-    struct Cloud;
-    #[async_trait::async_trait]
-    impl Gateway for Cloud {
-        async fn request(
-            &self,
-            path: &str,
-            body: Option<Value>,
-            _: Option<&str>,
-        ) -> std::result::Result<Value, Failure> {
-            match path {
-                "api/v1/auth/login" => Ok(json!({"token":"synthetic-token"})),
-                "api/v1/auth/users/me" => Ok(json!({"token_valid_until":"2099-01-01T00:00:00Z"})),
-                "api/v1/typeless/process" => {
-                    assert_eq!(body, Some(json!({"text":"local original"})));
-                    Ok(json!({"text":"processed result"}))
-                }
-                _ => panic!("unexpected cloud route"),
-            }
-        }
-    }
-    let (_dir, runtime, memory) = open_with_gateway(Some(Arc::new(Cloud))).await;
-    for (id, expected) in [
-        ("disabled-cloud", "AHATYPE_DISABLED"),
-        ("logged-out-cloud", "AHATYPE_LOGIN_REQUIRED"),
-    ] {
-        let mut edit = request(&runtime, id, shortcut(109)).await;
-        let mut host = voice_edit(Preset::AppTranscription, None);
-        host.settings.policy.short_press_aha_type = true;
-        edit.voice = Some(host);
-        runtime.apply_keymap(edit).await.unwrap();
-        assert_eq!(
-            done(&runtime, id).await.error_code.as_deref(),
-            Some(expected)
-        );
-        assert!(memory.lock().unwrap().writes.is_empty());
-        runtime.read_configuration("k1").await.unwrap();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                if runtime
-                    .configuration("k1")
-                    .await
-                    .unwrap()
-                    .read
-                    .as_ref()
-                    .is_some_and(|r| r.status == "completed")
-                {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
-        runtime
-            .control_ahatype(Request::SetEnabled { enabled: true })
-            .await
-            .unwrap();
-    }
-    runtime
-        .control_ahatype(Request::Login {
-            phone: "test-phone".into(),
-            password: "test-password".into(),
-        })
-        .await
-        .unwrap();
-    let mut commands = enable_voice(&runtime).await;
-    runtime.voice_event(json!({"type":"permissions","microphone":"granted","speech":"granted","accessibility":true,"supportsProcessedText":true})).await;
-    let mut preferences = runtime.voice().await.preferences;
-    preferences.auto_insert = true;
-    runtime.configure_voice(preferences).await.unwrap();
-    let mut edit = request(&runtime, "cloud-ready", shortcut(109)).await;
-    let mut host = voice_edit(Preset::AppTranscription, None);
-    host.settings.policy.short_press_aha_type = true;
-    edit.voice = Some(host);
-    runtime.apply_keymap(edit).await.unwrap();
-    assert_eq!(done(&runtime, "cloud-ready").await.status, "completed");
-    tap(&runtime, 109).await;
-    let start = commands.recv().await.unwrap();
-    assert_eq!(start["command"], "start");
-    runtime
-        .control_ahatype(Request::SetEnabled { enabled: false })
-        .await
-        .unwrap();
-    tap(&runtime, 109).await;
-    assert_eq!(commands.recv().await.unwrap()["command"], "stop");
-    let event = json!({"type":"final","sessionId":start["sessionId"],"text":"local original"});
-    runtime.voice_event(event.clone()).await;
-    assert_eq!(commands.recv().await.unwrap()["command"], "processing");
-    let resolve = tokio::time::timeout(Duration::from_secs(2), commands.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(resolve["command"], "resolve");
-    assert_eq!(resolve["text"], "processed result");
-    assert_eq!(resolve["autoInsert"], true);
-    runtime.voice_event(event).await;
-    assert!(commands.try_recv().is_err());
-    runtime.shutdown().await;
-}
 
 async fn setup_preview(runtime: &Runtime) -> crate::voice::setup::Preview {
     serde_json::from_value(
@@ -1001,122 +1008,85 @@ async fn refresh_voice_setup(runtime: &Runtime) {
     .unwrap();
 }
 #[tokio::test]
-async fn first_use_plan_is_host_only_persisted_and_activates_the_confirmed_four_mode_route() {
-    use crate::voice::setup::Request;
-    let (dir, runtime, memory) = open().await;
-    let plan = setup_preview(&runtime).await;
-    assert!(
-        plan.modes
-            .iter()
-            .all(|m| m.route.as_ref().unwrap().settings.preset
-                == crate::voice::routes::Preset::AppTranscription)
-    );
-    let schema: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../contracts/runtime-v1/schema.json")).unwrap();
-    let validate = |name: &str| {
-        jsonschema::validator_for(
-            &serde_json::json!({"$ref":format!("#/$defs/{name}"),"$defs":schema["$defs"]}),
-        )
-        .unwrap()
-    };
-    assert!(validate("VoiceSetupPreview").is_valid(&serde_json::to_value(&plan).unwrap()));
-    let request = Request::Apply { baseline: plan };
-    assert!(validate("VoiceSetupRequest").is_valid(&serde_json::to_value(&request).unwrap()));
-    runtime.voice_setup(request).await.unwrap();
-    assert!(!runtime.voice().await.preferences.enabled);
-    assert_eq!(runtime.voice().await.routes["k1"].len(), 4);
-    assert!(memory.lock().unwrap().writes.is_empty());
-    let mut native = enable_voice(&runtime).await;
-    tap(&runtime, 109).await;
-    assert_eq!(native.recv().await.unwrap()["command"], "start");
-    tap(&runtime, 109).await;
-    assert_eq!(native.recv().await.unwrap()["command"], "stop");
-    runtime.shutdown().await;
-    let restored = Runtime::open(dir.path().join("state.json")).await.unwrap();
-    assert_eq!(restored.voice().await.routes["k1"].len(), 4);
-    assert!(!restored.voice().await.preferences.enabled);
-    restored.shutdown().await;
-}
-#[tokio::test]
-async fn first_use_rejects_changed_baselines_and_preserves_custom_f18() {
-    use crate::voice::{
-        routes::{Preset, shortcut},
-        setup::Request,
-    };
-    let (_dir, runtime, memory) = open().await;
-    let old = setup_preview(&runtime).await;
-    let mut edit = request(&runtime, "explicit-custom", shortcut(109)).await;
-    edit.voice = Some(voice_edit(Preset::Custom, None));
-    runtime.apply_keymap(edit).await.unwrap();
-    assert_eq!(done(&runtime, "explicit-custom").await.status, "completed");
-    assert_eq!(
+async fn first_use_activation_follows_confirmed_routes_and_consumer_priority() {
+    {
+        use crate::voice::setup::Request;
+        let (dir, runtime, memory) = open().await;
+        let plan = setup_preview(&runtime).await;
+        assert!(
+            plan.modes
+                .iter()
+                .all(|m| m.route.as_ref().unwrap().settings.preset
+                    == crate::voice::routes::Preset::AppTranscription)
+        );
+        let schema: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../contracts/runtime-v1/schema.json"))
+                .unwrap();
+        let validate = |name: &str| {
+            jsonschema::validator_for(
+                &serde_json::json!({"$ref":format!("#/$defs/{name}"),"$defs":schema["$defs"]}),
+            )
+            .unwrap()
+        };
+        assert!(validate("VoiceSetupPreview").is_valid(&serde_json::to_value(&plan).unwrap()));
+        let request = Request::Apply { baseline: plan };
+        assert!(validate("VoiceSetupRequest").is_valid(&serde_json::to_value(&request).unwrap()));
+        runtime.voice_setup(request).await.unwrap();
+        assert!(!runtime.voice().await.preferences.enabled);
+        assert_eq!(runtime.voice().await.routes["k1"].len(), 4);
+        assert!(memory.lock().unwrap().writes.is_empty());
+        let mut native = enable_voice(&runtime).await;
+        tap(&runtime, 109).await;
+        assert_eq!(native.recv().await.unwrap()["command"], "start");
+        tap(&runtime, 109).await;
+        assert_eq!(native.recv().await.unwrap()["command"], "stop");
+        runtime.shutdown().await;
+        let restored = Runtime::open(dir.path().join("state.json")).await.unwrap();
+        assert_eq!(restored.voice().await.routes["k1"].len(), 4);
+        assert!(!restored.voice().await.preferences.enabled);
+        restored.shutdown().await;
+    }
+
+    {
+        use crate::voice::{routes::Preset, setup::Request};
+        let (_dir, runtime, memory) = open().await;
+        memory.lock().unwrap().legacy_state = Some(2);
+        refresh_voice_setup(&runtime).await;
+        let plan = setup_preview(&runtime).await;
+        assert!(
+            plan.modes
+                .iter()
+                .all(|m| m.route.as_ref().unwrap().settings.preset == Preset::SystemDictation)
+        );
         runtime
-            .voice_setup(Request::Apply {
-                baseline: old.clone()
-            })
+            .voice_setup(Request::Apply { baseline: plan })
             .await
-            .unwrap_err()
-            .0,
-        "VOICE_SETUP_CHANGED"
-    );
-    let plan = setup_preview(&runtime).await;
-    assert_eq!(
-        plan.modes[2].route.as_ref().unwrap().settings.preset,
-        Preset::Custom
-    );
-    let writes = memory.lock().unwrap().writes.len();
-    runtime
-        .voice_setup(Request::Apply { baseline: plan })
-        .await
-        .unwrap();
-    let mut native = enable_voice(&runtime).await;
-    tap(&runtime, 109).await;
-    assert!(native.try_recv().is_err());
-    assert_eq!(memory.lock().unwrap().writes.len(), writes);
-    runtime.shutdown().await;
-}
-#[tokio::test]
-async fn first_use_respects_global_consumer_and_raw_f19_only_maps_in_cursor_mode() {
-    use crate::voice::{routes::Preset, setup::Request};
-    let (_dir, runtime, memory) = open().await;
-    memory.lock().unwrap().legacy_state = Some(2);
-    refresh_voice_setup(&runtime).await;
-    let plan = setup_preview(&runtime).await;
-    assert!(
-        plan.modes
-            .iter()
-            .all(|m| m.route.as_ref().unwrap().settings.preset == Preset::SystemDictation)
-    );
-    runtime
-        .voice_setup(Request::Apply { baseline: plan })
-        .await
-        .unwrap();
-    let mut native = enable_voice(&runtime).await;
-    assert!(runtime.voice().await.route_ready);
-    tap(&runtime, 109).await;
-    assert!(native.try_recv().is_err());
-    assert!(memory.lock().unwrap().writes.is_empty());
-    runtime.shutdown().await;
-    let (_dir, runtime, memory) = open().await;
-    memory.lock().unwrap().routes[1][4] = 110;
-    memory.lock().unwrap().routes[0][4] = 110;
-    refresh_voice_setup(&runtime).await;
-    let plan = setup_preview(&runtime).await;
-    assert_eq!(
-        plan.modes[0].route.as_ref().unwrap().settings.preset,
-        Preset::Custom
-    );
-    assert_eq!(
-        plan.modes[1].route.as_ref().unwrap().settings.preset,
-        Preset::FnGlobe
-    );
-    runtime.shutdown().await;
+            .unwrap();
+        let mut native = enable_voice(&runtime).await;
+        assert!(runtime.voice().await.route_ready);
+        tap(&runtime, 109).await;
+        assert!(native.try_recv().is_err());
+        assert!(memory.lock().unwrap().writes.is_empty());
+        runtime.shutdown().await;
+        let (_dir, runtime, memory) = open().await;
+        memory.lock().unwrap().routes[1][4] = 110;
+        memory.lock().unwrap().routes[0][4] = 110;
+        refresh_voice_setup(&runtime).await;
+        let plan = setup_preview(&runtime).await;
+        assert_eq!(
+            plan.modes[0].route.as_ref().unwrap().settings.preset,
+            Preset::Custom
+        );
+        assert_eq!(
+            plan.modes[1].route.as_ref().unwrap().settings.preset,
+            Preset::FnGlobe
+        );
+        runtime.shutdown().await;
+    }
+
+    first_use_authenticated_ipc_publishes_saved_routes_before_input_enablement().await;
 }
 
-#[path = "../../../../tests/runtime/support/client.rs"]
-mod setup_rpc;
-
-#[tokio::test]
 async fn first_use_authenticated_ipc_publishes_saved_routes_before_input_enablement() {
     use serde_json::json;
     let (_dir, runtime, memory) = open().await;
@@ -1215,89 +1185,132 @@ async fn first_use_authenticated_ipc_publishes_saved_routes_before_input_enablem
     runtime.shutdown().await;
     server.abort();
 }
-
 #[tokio::test]
-async fn first_use_rejects_a_replaced_connection_and_does_not_publish_failed_storage() {
-    use crate::voice::setup::Request;
-    let (dir, runtime, memory) = open().await;
-    let old = setup_preview(&runtime).await;
-    runtime
-        .voice_setup(Request::Apply {
-            baseline: old.clone(),
+async fn first_use_conflicts_preserve_custom_keys_and_published_state() {
+    {
+        use crate::voice::{
+            routes::{Preset, shortcut},
+            setup::Request,
+        };
+        let (_dir, runtime, memory) = open().await;
+        let old = setup_preview(&runtime).await;
+        let mut edit = request(&runtime, "explicit-custom", shortcut(109)).await;
+        edit.voice = Some(voice_edit(Preset::Custom, None));
+        runtime.apply_keymap(edit).await.unwrap();
+        assert_eq!(done(&runtime, "explicit-custom").await.status, "completed");
+        assert_eq!(
+            runtime
+                .voice_setup(Request::Apply {
+                    baseline: old.clone()
+                })
+                .await
+                .unwrap_err()
+                .0,
+            "VOICE_SETUP_CHANGED"
+        );
+        let plan = setup_preview(&runtime).await;
+        assert_eq!(
+            plan.modes[2].route.as_ref().unwrap().settings.preset,
+            Preset::Custom
+        );
+        let writes = memory.lock().unwrap().writes.len();
+        runtime
+            .voice_setup(Request::Apply { baseline: plan })
+            .await
+            .unwrap();
+        let mut native = enable_voice(&runtime).await;
+        tap(&runtime, 109).await;
+        assert!(native.try_recv().is_err());
+        assert_eq!(memory.lock().unwrap().writes.len(), writes);
+        runtime.shutdown().await;
+    }
+
+    {
+        use crate::voice::setup::Request;
+        let (dir, runtime, memory) = open().await;
+        let old = setup_preview(&runtime).await;
+        runtime
+            .voice_setup(Request::Apply {
+                baseline: old.clone(),
+            })
+            .await
+            .unwrap();
+        runtime.connect("k1", false).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while runtime.subscribe().await.0["devices"][0]["connectionState"] != "disconnected" {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
         })
         .await
         .unwrap();
-    runtime.connect("k1", false).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while runtime.subscribe().await.0["devices"][0]["connectionState"] != "disconnected" {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
-    runtime.connect("k1", true).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            if let Ok(value) = runtime
-                .voice_setup(Request::Prepare {
-                    device_id: "k1".into(),
+        runtime.connect("k1", true).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Ok(value) = runtime
+                    .voice_setup(Request::Prepare {
+                        device_id: "k1".into(),
+                    })
+                    .await
+                {
+                    let fresh: crate::voice::setup::Preview =
+                        serde_json::from_value(value).unwrap();
+                    if fresh.connection_id != old.connection_id
+                        && fresh.modes.iter().all(|m| m.route.is_some())
+                    {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            runtime
+                .voice_setup(Request::Apply {
+                    baseline: old.clone()
                 })
                 .await
-            {
-                let fresh: crate::voice::setup::Preview = serde_json::from_value(value).unwrap();
-                if fresh.connection_id != old.connection_id
-                    && fresh.modes.iter().all(|m| m.route.is_some())
-                {
-                    break;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        runtime
-            .voice_setup(Request::Apply {
-                baseline: old.clone()
+                .unwrap_err()
+                .0,
+            "VOICE_SETUP_CHANGED"
+        );
+        let old_activation = runtime
+            .voice_setup(Request::Activate {
+                baseline: old.clone(),
+                input_device_id: "hid-42".into(),
+                auto_insert: true,
             })
+            .await;
+        assert_eq!(old_activation.unwrap_err().0, "VOICE_SETUP_CHANGED");
+        assert!(!runtime.voice().await.preferences.enabled);
+        let fresh = setup_preview(&runtime).await;
+        let routes_before_failure = runtime.voice().await.routes;
+        let path = dir.path().join("state.json");
+        let backup = dir.path().join("state-before-storage-failure.json");
+        let existed = path.exists();
+        if existed {
+            std::fs::rename(&path, &backup).unwrap();
+        }
+        std::fs::create_dir(&path).unwrap();
+        let error = runtime
+            .voice_setup(Request::Apply { baseline: fresh })
             .await
-            .unwrap_err()
-            .0,
-        "VOICE_SETUP_CHANGED"
-    );
-    let old_activation = runtime
-        .voice_setup(Request::Activate {
-            baseline: old.clone(),
-            input_device_id: "hid-42".into(),
-            auto_insert: true,
-        })
-        .await;
-    assert_eq!(old_activation.unwrap_err().0, "VOICE_SETUP_CHANGED");
-    assert!(!runtime.voice().await.preferences.enabled);
-    let fresh = setup_preview(&runtime).await;
-    let routes_before_failure = runtime.voice().await.routes;
-    let path = dir.path().join("state.json");
-    let backup = dir.path().join("state-before-storage-failure.json");
-    let existed = path.exists();
-    if existed {
-        std::fs::rename(&path, &backup).unwrap();
+            .unwrap_err();
+        assert_eq!(error.0, "STORAGE_ERROR");
+        assert_eq!(runtime.voice().await.routes, routes_before_failure);
+        assert!(!runtime.voice().await.preferences.enabled);
+        assert!(memory.lock().unwrap().writes.is_empty());
+        std::fs::remove_dir(&path).unwrap();
+        if existed {
+            std::fs::rename(backup, path).unwrap();
+        }
+        runtime.shutdown().await;
     }
-    std::fs::create_dir(&path).unwrap();
-    let error = runtime
-        .voice_setup(Request::Apply { baseline: fresh })
-        .await
-        .unwrap_err();
-    assert_eq!(error.0, "STORAGE_ERROR");
-    assert_eq!(runtime.voice().await.routes, routes_before_failure);
-    assert!(!runtime.voice().await.preferences.enabled);
-    assert!(memory.lock().unwrap().writes.is_empty());
-    std::fs::remove_dir(&path).unwrap();
-    if existed {
-        std::fs::rename(backup, path).unwrap();
-    }
-    runtime.shutdown().await;
 }
+
+#[path = "../../../../tests/runtime/support/client.rs"]
+mod setup_rpc;
 
 #[path = "initialization_runtime_tests.rs"]
 mod initialization_runtime_tests;

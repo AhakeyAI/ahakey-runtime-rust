@@ -59,7 +59,7 @@ impl CommandTransport for Device {
     }
 }
 #[tokio::test]
-async fn only_unhandled_empty_restore_state_can_prepare() {
+async fn prepare_from_native_sources_and_encode_all_modes() {
     for (state, handled, attempt, code) in [
         (0, true, 0, "VOICE_INITIALIZATION_NOT_NEEDED"),
         (3, true, 1, "VOICE_INITIALIZATION_NOT_NEEDED"),
@@ -91,59 +91,59 @@ async fn only_unhandled_empty_restore_state_can_prepare() {
         prepare(&mut d).await.unwrap_err().0,
         "DEVICE_INVALID_RESPONSE"
     );
-}
-#[tokio::test]
-async fn native_sources_preserve_all_four_actions_and_global_consumer() {
-    let mut d = Device::new();
-    let plan = prepare(&mut d).await.unwrap();
-    assert_eq!(
-        plan.modes.iter().map(|m| m.record[4]).collect::<Vec<_>>(),
-        vec![109, 110, 111, 112]
-    );
-    d.voice = 2;
-    d.queries.clear();
-    let global = prepare(&mut d).await.unwrap();
-    assert!(
-        global
-            .modes
-            .iter()
-            .all(|m| m.action == Action::Consumer { usage: 207 })
-    );
-    assert!(!d.queries.iter().any(|q| q[2] == 0x87));
-    d.records = global.modes.iter().map(|m| m.record.clone()).collect();
-    verify(&mut d, &global).await.unwrap();
-    d.records[3] = Route::consumer(208).unwrap().serialized().to_vec();
-    assert_eq!(
-        verify(&mut d, &global).await.unwrap_err().0,
-        "VOICE_INITIALIZATION_MISMATCH"
-    );
-}
-#[tokio::test]
-async fn all_mode_publication_uses_selector_ff_crc_and_negotiated_chunks() {
-    let plan = prepare(&mut Device::new()).await.unwrap();
-    assert_eq!(commands(&plan, 17).unwrap_err().0, "TRANSPORT_LIMIT");
-    for limit in [18, 23, 62, 200] {
-        let cmds = commands(&plan, limit).unwrap();
-        let begin = &cmds[0];
-        assert_eq!(begin[5], 0xff);
-        assert_eq!(u16::from_le_bytes([begin[6], begin[7]]), 408);
-        let mut bytes = vec![];
-        for q in &cmds[1..cmds.len() - 1] {
-            assert!(q.len() <= limit);
-            assert_eq!(q[9], 0xff);
-            assert_eq!(u16::from_le_bytes([q[10], q[11]]) as usize, bytes.len());
-            bytes.extend(&q[13..q.len() - 2]);
-        }
+
+    {
+        let mut d = Device::new();
+        let plan = prepare(&mut d).await.unwrap();
         assert_eq!(
-            bytes,
-            plan.modes
-                .iter()
-                .flat_map(|m| m.record.iter().copied())
-                .collect::<Vec<_>>()
+            plan.modes.iter().map(|m| m.record[4]).collect::<Vec<_>>(),
+            vec![109, 110, 111, 112]
         );
-        assert_eq!(&begin[8..12], crate::oled::crc32(&bytes).to_le_bytes());
-        let commit = cmds.last().unwrap();
-        assert_eq!(commit[9], 0xff);
-        assert_eq!(&commit[5..9], &begin[12..16]);
+        d.voice = 2;
+        d.queries.clear();
+        let global = prepare(&mut d).await.unwrap();
+        assert!(
+            global
+                .modes
+                .iter()
+                .all(|m| m.action == Action::Consumer { usage: 207 })
+        );
+        assert!(!d.queries.iter().any(|q| q[2] == 0x87));
+        d.records = global.modes.iter().map(|m| m.record.clone()).collect();
+        verify(&mut d, &global).await.unwrap();
+        d.records[3] = Route::consumer(208).unwrap().serialized().to_vec();
+        assert_eq!(
+            verify(&mut d, &global).await.unwrap_err().0,
+            "VOICE_INITIALIZATION_MISMATCH"
+        );
+    }
+
+    {
+        let plan = prepare(&mut Device::new()).await.unwrap();
+        assert_eq!(commands(&plan, 17).unwrap_err().0, "TRANSPORT_LIMIT");
+        for limit in [18, 23, 62, 200] {
+            let cmds = commands(&plan, limit).unwrap();
+            let begin = &cmds[0];
+            assert_eq!(begin[5], 0xff);
+            assert_eq!(u16::from_le_bytes([begin[6], begin[7]]), 408);
+            let mut bytes = vec![];
+            for q in &cmds[1..cmds.len() - 1] {
+                assert!(q.len() <= limit);
+                assert_eq!(q[9], 0xff);
+                assert_eq!(u16::from_le_bytes([q[10], q[11]]) as usize, bytes.len());
+                bytes.extend(&q[13..q.len() - 2]);
+            }
+            assert_eq!(
+                bytes,
+                plan.modes
+                    .iter()
+                    .flat_map(|m| m.record.iter().copied())
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(&begin[8..12], crate::oled::crc32(&bytes).to_le_bytes());
+            let commit = cmds.last().unwrap();
+            assert_eq!(commit[9], 0xff);
+            assert_eq!(&commit[5..9], &begin[12..16]);
+        }
     }
 }

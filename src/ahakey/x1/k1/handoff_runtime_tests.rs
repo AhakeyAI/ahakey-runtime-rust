@@ -36,7 +36,59 @@ fn request(plan: &Preview, id: &str) -> Edit {
 }
 
 #[tokio::test]
-async fn handoff_stages_every_binding_preserves_descriptions_then_releases_owner() {
+async fn handoff_preconditions_and_idempotent_owner_transition() {
+    {
+        let (_dir, runtime, memory) = open().await;
+        legacy(&memory, false);
+        let plan = preview(&runtime).await;
+        let mut request = request(&plan, "guard");
+        request.confirmed = false;
+        assert_eq!(
+            runtime
+                .voice_handoff(Request::Apply {
+                    request: request.clone()
+                })
+                .await
+                .unwrap_err()
+                .0,
+            "CONFIRMATION_REQUIRED"
+        );
+        request.confirmed = true;
+        assert_eq!(
+            runtime
+                .voice_handoff(Request::Apply {
+                    request: request.clone()
+                })
+                .await
+                .unwrap_err()
+                .0,
+            "VOICE_UNAVAILABLE"
+        );
+        let _speech = enable_voice(&runtime).await;
+        let mut cloud = request.clone();
+        cloud.choice = Choice::Cloud;
+        assert_eq!(
+            runtime
+                .voice_handoff(Request::Apply { request: cloud })
+                .await
+                .unwrap_err()
+                .0,
+            "AHATYPE_LOGIN_REQUIRED"
+        );
+        memory.lock().unwrap().descriptions[1] = "External".into();
+        runtime
+            .voice_handoff(Request::Apply { request })
+            .await
+            .unwrap();
+        let op = done(&runtime, "guard").await;
+        assert_eq!(op.error_code.as_deref(), Some("VOICE_HANDOFF_CHANGED"));
+        assert!(!op.voice_handoff.unwrap().host_prepared);
+        assert_eq!(op.effect, "none");
+        assert!(runtime.voice().await.routes.is_empty());
+        assert!(memory.lock().unwrap().writes.is_empty());
+        runtime.shutdown().await;
+    }
+
     for typed in [false, true] {
         let (dir, runtime, memory) = open().await;
         legacy(&memory, typed);
@@ -98,61 +150,31 @@ async fn handoff_stages_every_binding_preserves_descriptions_then_releases_owner
         assert_eq!(memory.lock().unwrap().writes.len(), count);
         runtime.shutdown().await;
     }
-}
-#[tokio::test]
-async fn handoff_readiness_confirmation_and_changed_baseline_precede_side_effects() {
-    let (_dir, runtime, memory) = open().await;
-    legacy(&memory, false);
-    let plan = preview(&runtime).await;
-    let mut request = request(&plan, "guard");
-    request.confirmed = false;
-    assert_eq!(
+
+    {
+        let (_dir, runtime, memory) = open().await;
+        legacy(&memory, false);
+        {
+            let mut m = memory.lock().unwrap();
+            m.legacy_state = Some(3);
+            m.routes = [f18_route(); 4];
+        }
+        let plan = preview(&runtime).await;
+        let _speech = enable_voice(&runtime).await;
         runtime
             .voice_handoff(Request::Apply {
-                request: request.clone()
+                request: request(&plan, "host-only"),
             })
             .await
-            .unwrap_err()
-            .0,
-        "CONFIRMATION_REQUIRED"
-    );
-    request.confirmed = true;
-    assert_eq!(
-        runtime
-            .voice_handoff(Request::Apply {
-                request: request.clone()
-            })
-            .await
-            .unwrap_err()
-            .0,
-        "VOICE_UNAVAILABLE"
-    );
-    let _speech = enable_voice(&runtime).await;
-    let mut cloud = request.clone();
-    cloud.choice = Choice::Cloud;
-    assert_eq!(
-        runtime
-            .voice_handoff(Request::Apply { request: cloud })
-            .await
-            .unwrap_err()
-            .0,
-        "AHATYPE_LOGIN_REQUIRED"
-    );
-    memory.lock().unwrap().descriptions[1] = "External".into();
-    runtime
-        .voice_handoff(Request::Apply { request })
-        .await
-        .unwrap();
-    let op = done(&runtime, "guard").await;
-    assert_eq!(op.error_code.as_deref(), Some("VOICE_HANDOFF_CHANGED"));
-    assert!(!op.voice_handoff.unwrap().host_prepared);
-    assert_eq!(op.effect, "none");
-    assert!(runtime.voice().await.routes.is_empty());
-    assert!(memory.lock().unwrap().writes.is_empty());
-    runtime.shutdown().await;
+            .unwrap();
+        assert_eq!(done(&runtime, "host-only").await.status, "completed");
+        assert!(memory.lock().unwrap().writes.is_empty());
+        runtime.shutdown().await;
+    }
 }
+
 #[tokio::test]
-async fn handoff_partial_writes_or_mismatched_readback_never_release_global_consumer() {
+async fn handoff_write_failures_recovery_and_host_loss() {
     for scenario in ["key", "save", "bindings", "owner"] {
         let (_dir, runtime, memory) = open().await;
         legacy(&memory, false);
@@ -182,83 +204,82 @@ async fn handoff_partial_writes_or_mismatched_readback_never_release_global_cons
         assert_eq!(runtime.voice().await.routes["k1"].len(), 4);
         runtime.shutdown().await;
     }
-}
-#[tokio::test]
-async fn handoff_lost_owner_reply_recovers_read_only_after_process_restart() {
-    let (dir, runtime, memory) = open().await;
-    legacy(&memory, false);
-    let plan = preview(&runtime).await;
-    let _speech = enable_voice(&runtime).await;
-    memory
-        .lock()
-        .unwrap()
-        .handoff
-        .as_mut()
-        .unwrap()
-        .lose_owner_reply = true;
-    runtime
-        .voice_handoff(Request::Apply {
-            request: request(&plan, "lost-owner"),
+
+    {
+        let (dir, runtime, memory) = open().await;
+        legacy(&memory, false);
+        let plan = preview(&runtime).await;
+        let _speech = enable_voice(&runtime).await;
+        memory
+            .lock()
+            .unwrap()
+            .handoff
+            .as_mut()
+            .unwrap()
+            .lose_owner_reply = true;
+        runtime
+            .voice_handoff(Request::Apply {
+                request: request(&plan, "lost-owner"),
+            })
+            .await
+            .unwrap();
+        let op = done(&runtime, "lost-owner").await;
+        assert_eq!(op.status, "failed");
+        assert_eq!(op.effect, "unknown");
+        let count = memory.lock().unwrap().writes.len();
+        runtime.shutdown().await;
+        drop(runtime);
+        memory.lock().unwrap().handoff.as_mut().unwrap().unreadable = false;
+        let runtime = Runtime::open(dir.path().join("state.json")).await.unwrap();
+        runtime
+            .register(
+                AhaKey {
+                    device_id: "k1".into(),
+                    name: "K1 fixture".into(),
+                    hardware: Box::new(Keyboard {
+                        memory: memory.clone(),
+                        pending: None,
+                        generation: 10,
+                    }),
+                },
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        let actual = tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                let snapshot = runtime.subscribe().await.0;
+                if let Some(connection) =
+                    snapshot["devices"][0]["information"]["connectionId"].as_str()
+                {
+                    match runtime
+                        .voice_handoff(Request::Verify {
+                            operation_id: "lost-owner".into(),
+                            connection_id: connection.into(),
+                        })
+                        .await
+                    {
+                        Ok(value) => break value,
+                        Err(e) if ["BUSY", "DEVICE_NOT_READY"].contains(&e.0) => {}
+                        Err(e) => panic!("{e:?}"),
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
         })
         .await
         .unwrap();
-    let op = done(&runtime, "lost-owner").await;
-    assert_eq!(op.status, "failed");
-    assert_eq!(op.effect, "unknown");
-    let count = memory.lock().unwrap().writes.len();
-    runtime.shutdown().await;
-    drop(runtime);
-    memory.lock().unwrap().handoff.as_mut().unwrap().unreadable = false;
-    let runtime = Runtime::open(dir.path().join("state.json")).await.unwrap();
-    runtime
-        .register(
-            AhaKey {
-                device_id: "k1".into(),
-                name: "K1 fixture".into(),
-                hardware: Box::new(Keyboard {
-                    memory: memory.clone(),
-                    pending: None,
-                    generation: 10,
-                }),
-            },
-            None,
-            false,
-        )
-        .await
-        .unwrap();
-    let actual = tokio::time::timeout(Duration::from_secs(4), async {
-        loop {
-            let snapshot = runtime.subscribe().await.0;
-            if let Some(connection) = snapshot["devices"][0]["information"]["connectionId"].as_str()
-            {
-                match runtime
-                    .voice_handoff(Request::Verify {
-                        operation_id: "lost-owner".into(),
-                        connection_id: connection.into(),
-                    })
-                    .await
-                {
-                    Ok(value) => break value,
-                    Err(e) if ["BUSY", "DEVICE_NOT_READY"].contains(&e.0) => {}
-                    Err(e) => panic!("{e:?}"),
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(actual["status"], "completed");
-    assert_eq!(actual["voiceHandoff"]["recovered"], true);
-    assert_eq!(
-        actual["voiceHandoff"]["verifiedConnectionId"],
-        "k1-connection-11"
-    );
-    assert_eq!(memory.lock().unwrap().writes.len(), count);
-    runtime.shutdown().await;
-}
-#[tokio::test]
-async fn handoff_rechecks_host_before_suppression_and_never_records_during_writes() {
+        assert_eq!(actual["status"], "completed");
+        assert_eq!(actual["voiceHandoff"]["recovered"], true);
+        assert_eq!(
+            actual["voiceHandoff"]["verifiedConnectionId"],
+            "k1-connection-11"
+        );
+        assert_eq!(memory.lock().unwrap().writes.len(), count);
+        runtime.shutdown().await;
+    }
+
     for lose_host in [false, true] {
         let (_dir, runtime, memory) = open().await;
         legacy(&memory, false);
@@ -294,25 +315,4 @@ async fn handoff_rechecks_host_before_suppression_and_never_records_during_write
         }
         runtime.shutdown().await;
     }
-}
-#[tokio::test]
-async fn handoff_already_confirmed_owner_prepares_host_without_device_writes() {
-    let (_dir, runtime, memory) = open().await;
-    legacy(&memory, false);
-    {
-        let mut m = memory.lock().unwrap();
-        m.legacy_state = Some(3);
-        m.routes = [f18_route(); 4];
-    }
-    let plan = preview(&runtime).await;
-    let _speech = enable_voice(&runtime).await;
-    runtime
-        .voice_handoff(Request::Apply {
-            request: request(&plan, "host-only"),
-        })
-        .await
-        .unwrap();
-    assert_eq!(done(&runtime, "host-only").await.status, "completed");
-    assert!(memory.lock().unwrap().writes.is_empty());
-    runtime.shutdown().await;
 }
