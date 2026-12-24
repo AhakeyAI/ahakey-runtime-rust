@@ -12,16 +12,18 @@ private final class BackendSpy: NativeSpeechCapturing {
 }
 
 final class AdaptiveSpeechCaptureTests: XCTestCase {
-    func testCancelledBeforeBackendSelectionNeverStartsMicrophone() async {
+    func testCancellationBeforeSelectionAndAfterPinnedCapture() async throws {
         let spy = BackendSpy()
-        let session = AdaptiveNativeSpeechCaptureSession(selectBackend: { spy })
-        session.cancel()
-        do { _ = try await session.start { _ in }; XCTFail("Cancelled startup must fail") }
-        catch { XCTAssertTrue(error is CancellationError) }
+        let cancelled = AdaptiveNativeSpeechCaptureSession(selectBackend: { spy })
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.start { _ in }
+            XCTFail("Cancelled startup must fail")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
         XCTAssertEqual(spy.starts, 0)
-    }
-    func testBackendRemainsPinnedThroughFinishAndCancel() async throws {
-        let spy = BackendSpy()
+
         let session = AdaptiveNativeSpeechCaptureSession(selectBackend: { spy })
         let locale = try await session.start { _ in }
         XCTAssertEqual(locale, "zh_CN")
@@ -30,6 +32,7 @@ final class AdaptiveSpeechCaptureTests: XCTestCase {
         await session.finish(); session.cancel()
         XCTAssertEqual(spy.starts, 1); XCTAssertEqual(spy.finishes, 1); XCTAssertEqual(spy.cancellations, 1)
     }
+
     func testMicrophoneFloat48kConvertsAndFlushesToModelPCM() throws {
         guard #available(macOS 26.0, *) else { throw XCTSkip("New backend requires macOS26") }
         let source = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false))

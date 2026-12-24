@@ -22,45 +22,30 @@ final class ElectronPastePreparationTests: XCTestCase {
             })
     }
 
-    func testExistingInputRequiresNoSwitches() async {
-        let app = App()
-        app.needsFocus = false
-        app.preparation.begin()
-        app.preparation.finish()
-        XCTAssertTrue(app.writes.isEmpty)
-    }
-
-    func testFallbackUsesReadbackAndRestoresOnlyItsOwnFlag() async throws {
-        let app = App()
-        app.preparation.begin()
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(app.flags[enhanced], true)
-        app.preparation.captured()
-        app.preparation.finish()
-        app.preparation.finish()
-        XCTAssertEqual(app.writes, ["\(manual)=true", "\(enhanced)=true", "\(enhanced)=false"])
-    }
-
-    func testReadyOrSwitchedAppSkipsDelayedFallback() async throws {
-        let app = App()
-        app.flags[manual] = false
-        app.preparation.begin()
-        app.needsFocus = false
-        try await Task.sleep(for: .milliseconds(300))
-        app.preparation.finish()
-        XCTAssertEqual(app.writes, ["\(manual)=true", "\(manual)=false"])
-    }
-
-    func testPreexistingAccessibilityAndCancelledSessionAreUntouched() async throws {
-        let enabled = App(), cancelled = App()
+    func testOnlyOwnedAccessibilityFlagsAreRestoredAcrossFocusAndCancellation() async throws {
+        let ready = App(), delayed = App(), switched = App(), enabled = App(), cancelled = App()
+        ready.needsFocus = false
+        switched.flags[manual] = false
         enabled.flags[manual] = true
         enabled.flags[enhanced] = true
-        enabled.preparation.begin()
-        cancelled.preparation.begin()
+        for app in [ready, delayed, switched, enabled, cancelled] {
+            app.preparation.begin()
+        }
+        ready.preparation.finish()
+        switched.needsFocus = false
         cancelled.preparation.finish()
         try await Task.sleep(for: .milliseconds(300))
+
+        XCTAssertEqual(delayed.flags[enhanced], true)
+        delayed.preparation.captured()
+        delayed.preparation.finish()
+        delayed.preparation.finish()
+        switched.preparation.finish()
         enabled.preparation.finish()
+        XCTAssertTrue(ready.writes.isEmpty)
         XCTAssertTrue(enabled.writes.isEmpty)
+        XCTAssertEqual(delayed.writes, ["\(manual)=true", "\(enhanced)=true", "\(enhanced)=false"])
+        XCTAssertEqual(switched.writes, ["\(manual)=true", "\(manual)=false"])
         XCTAssertEqual(cancelled.writes, ["\(manual)=true"])
     }
 }
