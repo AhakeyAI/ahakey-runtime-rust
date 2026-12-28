@@ -174,3 +174,45 @@ fn hold_toggle_and_route_overrides_match_physical_edges() {
     c.key(&key("hid-1", true));
     assert_eq!(rx.try_recv().unwrap()["command"], "stop");
 }
+
+#[tokio::test(start_paused = true)]
+async fn previous_result_does_not_consume_the_next_combined_press() {
+    for hold in [false, true] {
+        let (mut c, mut rx) = controller();
+        c.view.preferences.trigger = Trigger::Combined;
+        c.view.preferences.auto_insert = true;
+        c.start_gesture(Some(Gesture::LongPress)).unwrap();
+        let old = rx.try_recv().unwrap()["sessionId"].clone();
+        c.stop().unwrap();
+        assert_eq!(rx.try_recv().unwrap()["command"], "stop");
+
+        assert!(c.key(&key("hid-1", true)));
+        let ticket = c.deadline().unwrap();
+        c.native_event(json!({"type":"final", "sessionId":old, "text":"第一句"}));
+        assert_eq!(c.deadline(), Some(ticket));
+        assert!(c.view.press_pending);
+        assert_eq!(c.view.deferred_transcripts[0].preview, "第一句");
+        assert!(rx.try_recv().is_err());
+        assert_eq!(c.start().unwrap_err().0, "VOICE_BUSY");
+
+        if hold {
+            tokio::time::advance(std::time::Duration::from_millis(500)).await;
+            assert!(c.threshold(ticket));
+        }
+        c.key(&key("hid-1", false));
+        let start = rx.try_recv().unwrap();
+        assert_eq!(start["command"], "start");
+        assert_ne!(start["sessionId"], old);
+        assert_eq!(
+            start["gesture"],
+            if hold { "longPress" } else { "shortPress" }
+        );
+        if hold {
+            let stop = rx.try_recv().unwrap();
+            assert_eq!(stop["command"], "stop");
+            assert_eq!(stop["sessionId"], start["sessionId"]);
+            assert_eq!(c.view.capture_phase.as_deref(), Some("finalizing"));
+        }
+        assert!(rx.try_recv().is_err());
+    }
+}

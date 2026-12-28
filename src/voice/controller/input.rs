@@ -53,6 +53,9 @@ impl Controller {
 
     fn act(&mut self, action: press::Action) {
         self.view.press_pending = self.press.deadline().is_some();
+        if self.view.press_pending {
+            self.defer_finishing();
+        }
         let result = match action {
             press::Action::Start(gesture) => self.start_gesture(Some(gesture)),
             press::Action::Stop if self.view.status == "recording" => self.stop(),

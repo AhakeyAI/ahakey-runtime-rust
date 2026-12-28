@@ -41,6 +41,38 @@ fn drain(rx: &mut tokio::sync::mpsc::Receiver<Value>) -> Vec<String> {
 fn cloud_eligibility_timeout_and_session_ownership() {
     {
         let (mut c, mut rx) = ready();
+        c.view.preferences.enabled = true;
+        c.view.preferences.input_device_id = Some("hid-1".into());
+        c.start_gesture(Some(Gesture::ShortPress)).unwrap();
+        let id = finish(&mut c);
+        c.pending_processing.take().unwrap();
+        drain(&mut rx);
+        let mut key = crate::input::KeyEvent {
+            input_device_id: "hid-1".into(),
+            name: "AhaKey".into(),
+            usage: routes::TRANSCRIPTION_KEY.into(),
+            pressed: true,
+            timestamp_ms: "1".into(),
+            held_ms: None,
+        };
+        assert!(c.key(&key));
+        c.processed(
+            &id,
+            Processed {
+                text: "上一句".into(),
+                failure: None,
+            },
+        );
+        assert!(c.view.press_pending);
+        assert_eq!(c.view.deferred_transcripts[0].preview, "上一句");
+        assert!(rx.try_recv().is_err());
+        key.pressed = false;
+        assert!(c.key(&key));
+        assert_eq!(drain(&mut rx), ["start"]);
+    }
+
+    {
+        let (mut c, mut rx) = ready();
         c.start_gesture(Some(Gesture::ShortPress)).unwrap();
         c.cloud_enabled = false; // Changes after recording starts affect the next recording.
         let id = finish(&mut c);

@@ -80,17 +80,7 @@ impl Controller {
             "onDeviceOnly":self.view.preferences.on_device_only, "gesture":gesture,
             "autoInsert": auto_insert}),
         )?;
-        if self.view.finishing()
-            && let Some(previous) = self.view.session_id.as_ref()
-        {
-            self.finishing.insert(
-                previous.clone(),
-                Finishing {
-                    text: self.view.text.clone(),
-                    cloud: self.view.status == "processing",
-                },
-            );
-        }
+        self.defer_finishing();
         self.view.session_id = Some(id);
         self.view.requires_review = false;
         self.view.capture_phase = Some("starting".into());
@@ -108,11 +98,30 @@ impl Controller {
         Ok(())
     }
 
+    /// Hand the previous result to the transcript store before the next gesture
+    /// takes ownership. A late final must not reset its deadline or paste over it.
+    fn defer_finishing(&mut self) {
+        if !self.view.finishing() {
+            return;
+        }
+        if let Some(id) = self.view.session_id.take() {
+            self.finishing.insert(
+                id,
+                Finishing {
+                    text: std::mem::take(&mut self.view.text),
+                    cloud: self.view.status == "processing",
+                },
+            );
+        }
+        self.clear_foreground();
+    }
+
     pub fn stop(&mut self) -> Result<()> {
         if self.view.status != "recording" {
             return Err(Error("VOICE_NOT_RECORDING"));
         }
         self.send(json!({"command":"stop", "sessionId":self.view.session_id}))?;
+        self.view.capture_phase = Some("finalizing".into());
         self.view.status = "finalizing".into();
         Ok(())
     }
@@ -125,6 +134,10 @@ impl Controller {
 
     fn clear_session(&mut self) {
         self.reset_press();
+        self.clear_foreground();
+    }
+
+    fn clear_foreground(&mut self) {
         self.session_auto_insert = false;
         self.session_cloud = false;
         self.pending_processing = None;
