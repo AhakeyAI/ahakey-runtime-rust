@@ -117,12 +117,47 @@ async fn state(runtime: &Runtime, wanted: &str) {
 
 #[tokio::test]
 async fn atomic_readback_reservations_reconnect_and_release_on_cancel() {
+    disconnect_during_automatic_readback_never_publishes_ready().await;
     readback_is_atomic_and_refreshes_after_reconnect_and_restart().await;
 
     explicit_read_reserves_device_keeps_drafts_out_of_runtime_and_replaces_only_after_success()
         .await;
 
     cancellation_releases_a_blocked_read_for_the_next_write().await;
+}
+
+async fn disconnect_during_automatic_readback_never_publishes_ready() {
+    let directory = tempfile::tempdir().unwrap();
+    let device = ReadableDevice::new();
+    let runtime = Runtime::open(directory.path().join("state.json"))
+        .await
+        .unwrap();
+    runtime
+        .register(device.clone_device(), None, false)
+        .await
+        .unwrap();
+    state(&runtime, "connecting").await;
+    let (_, mut events) = runtime.subscribe().await;
+    let id = "readable-x1";
+    runtime.connect(id, false).await.unwrap();
+    device.gate.add_permits(1);
+    state(&runtime, "disconnected").await;
+    while let Ok(event) = events.try_recv() {
+        assert_ne!(
+            event.data["connectionState"], "ready",
+            "a withdrawn connection must not be advertised"
+        );
+        assert_ne!(
+            event.kind, "configuration.changed",
+            "a withdrawn connection must not publish a baseline"
+        );
+    }
+    assert!(runtime.configuration(id).await.unwrap().readback.is_none());
+    runtime.connect(id, true).await.unwrap();
+    state(&runtime, "ready").await;
+    assert!(runtime.configuration(id).await.unwrap().readback.is_some());
+    assert_eq!(device.writes.load(Ordering::SeqCst), 0);
+    runtime.shutdown().await;
 }
 
 async fn readback_is_atomic_and_refreshes_after_reconnect_and_restart() {
@@ -445,6 +480,21 @@ async fn readback_retry_limits_and_cancellation_drain() {
         let unsupported = wait_read(&runtime, "readable-x1", &request.request_id).await;
         assert_eq!(unsupported.read.as_ref().unwrap().status, "failed");
         assert_eq!(unsupported.read.unwrap().attempt, 1);
+
+        // A successful new device session supersedes the previous session's failed read.
+        let id = "readable-x1";
+        runtime.connect(id, false).await.unwrap();
+        state(&runtime, "disconnected").await;
+        device.config.lock().unwrap().device.brightness_percent = 57;
+        runtime.connect(id, true).await.unwrap();
+        state(&runtime, "ready").await;
+        let fresh = runtime.configuration(id).await.unwrap();
+        assert_eq!(fresh.readback.unwrap().device.brightness_percent, Some(57));
+        assert_ne!(fresh.base_token, unsupported.base_token);
+        assert!(
+            fresh.read.is_none(),
+            "a failed read cannot shadow fresh data"
+        );
         assert_eq!(device.writes.load(Ordering::SeqCst), 0);
         runtime.shutdown().await;
     }
@@ -489,6 +539,12 @@ async fn readback_retry_limits_and_cancellation_drain() {
         assert_eq!(after.base_token, before.base_token);
         assert!(after.readback.is_none() && after.configuration.is_none());
         assert_eq!(device.reads.load(Ordering::SeqCst), 2);
+        runtime.connect(id, false).await.unwrap();
+        state(&runtime, "disconnected").await;
+        runtime.connect(id, true).await.unwrap();
+        state(&runtime, "ready").await;
+        let fresh = runtime.configuration(id).await.unwrap();
+        assert!(fresh.read.is_none() && fresh.readback.is_some());
         let next = runtime.read_configuration(id).await.unwrap();
         assert_eq!(
             wait_read(&runtime, id, &next.request_id)

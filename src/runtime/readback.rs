@@ -1,5 +1,8 @@
 //! Explicit, serialized hardware observation. Reading never sends configuration writes.
-use super::{Runtime, state::Job};
+use super::{
+    Runtime,
+    state::{Entry, Job},
+};
 use crate::{
     ahakey::hardware::Hardware,
     configuration::{ReadSelection, ReadTarget},
@@ -59,6 +62,14 @@ impl ReadGuard {
     }
 }
 
+impl Entry {
+    fn release_read(&mut self, hardware: &mut dyn Hardware) {
+        hardware.set_read_cancellation(None);
+        self.busy = false;
+        self.active_read = None;
+    }
+}
+
 impl Runtime {
     pub async fn cancel_read(&self, id: &str, request_id: &str) -> Result<bool> {
         let done = {
@@ -90,11 +101,8 @@ impl Runtime {
         }
     }
     pub(super) async fn finish_read(&self, id: &str, hw: &mut dyn Hardware) {
-        hw.set_read_cancellation(None);
         let mut state = self.state.lock().await;
-        let entry = state.devices.get_mut(id).unwrap();
-        entry.busy = false;
-        entry.active_read = None;
+        state.devices.get_mut(id).unwrap().release_read(hw);
     }
 }
 
@@ -193,13 +201,8 @@ impl Runtime {
                                 hardware.read_configuration().await?
                             }
                             .ok_or(Error("UNSUPPORTED_CONFIGURATION"))?;
-                            let status = hardware.refresh().await?;
-                            if let Some(brightness) = readback.device.brightness_percent
-                                && status.brightness
-                                    != (1..=100).contains(&brightness).then_some(brightness)
-                            {
-                                return Err(Error("CONFIGURATION_CHANGED"));
-                            }
+                            let status =
+                                super::connection::refresh_after_read(hardware, &readback).await?;
                             Ok((status, readback))
                         },
                     )
@@ -216,17 +219,20 @@ impl Runtime {
                 }
                 break;
             }
-            self.publish_information(id, hardware.information()).await;
             match result {
                 Ok((status, readback)) => {
-                    // Publish status before installing the new baseline; it may invalidate the old one.
-                    self.publish_hardware(id, &status, hardware.information())
-                        .await;
                     let mut state = self.state.lock().await;
-                    let entry = state.devices.get_mut(id).unwrap();
                     if guard.cancelled() {
+                        drop(state);
+                        if reconnect {
+                            let _ = hardware.disconnect().await;
+                        }
                         break;
                     }
+                    // Status can invalidate an old baseline. Publish it together with
+                    // the matching readback, after the final cancellation check.
+                    state.publish_hardware(id, &status, hardware.information());
+                    let entry = state.devices.get_mut(id).unwrap();
                     entry.readback_supported = true;
                     let mut observed = entry.document.readback.take().unwrap_or_default();
                     selection.merge(&mut observed, readback);
@@ -236,13 +242,12 @@ impl Runtime {
                     let read = entry.document.read.as_mut().unwrap();
                     read.status = "completed".into();
                     read.error_code = None;
-                    hardware.set_read_cancellation(None);
-                    entry.busy = false;
-                    entry.active_read = None;
+                    entry.release_read(hardware);
                     state.emit("configuration.changed", json!({"deviceId": id}));
                     return;
                 }
                 Err(error) => {
+                    self.publish_information(id, hardware.information()).await;
                     failure = error;
                     if matches!(
                         failure.0,
@@ -285,9 +290,7 @@ impl Runtime {
             read.status = "failed".into();
             read.error_code = Some(failure.0.into());
         }
-        hardware.set_read_cancellation(None);
-        entry.active_read = None;
-        entry.busy = false;
+        entry.release_read(hardware);
         state.emit("configuration.changed", json!({"deviceId": id}));
     }
 }

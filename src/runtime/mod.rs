@@ -1,6 +1,7 @@
 //! Runtime ownership, startup, registration and shutdown.
 mod configuration;
 mod configuration_transaction;
+mod connection;
 mod controls;
 mod device;
 mod hooks;

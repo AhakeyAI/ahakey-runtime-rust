@@ -47,13 +47,8 @@ impl Runtime {
                     match event {
                         Ok(status) => self.publish_hardware(&id, &status, hardware.information()).await,
                         Err(error) => {
-                            if error.0 == "BLE_PAIRING_LOST" {
-                                self.pairing.pause(&id);
-                            }
-                            eprintln!("Device {id}: {error}");
-                            let _ = hardware.disconnect().await;
+                            self.connection_failed(&id, hardware.as_mut(), error).await;
                             connected = false;
-                            self.disconnected(&id).await;
                         }
                     }
                     continue;
@@ -100,13 +95,8 @@ impl Runtime {
                     match hardware.refresh().await {
                         Ok(status) => self.publish_hardware(&id, &status, hardware.information()).await,
                         Err(error) => {
-                            if error.0 == "BLE_PAIRING_LOST" {
-                                self.pairing.pause(&id);
-                            }
-                            eprintln!("Device {id}: {error}");
-                            let _ = hardware.disconnect().await;
+                            self.connection_failed(&id, hardware.as_mut(), error).await;
                             connected = false;
-                            self.disconnected(&id).await;
                         }
                     }
                     continue;
@@ -371,81 +361,22 @@ impl Runtime {
                         }
                         continue;
                     }
-                    self.set_connecting(&id).await;
-                    let result = async {
-                        let mut status = hardware.connect().await?;
-                        if recover_oled {
-                            let screen = hardware.oled_state().await?;
-                            if screen
-                                .entries
-                                .iter()
-                                .any(|entry| entry.write_state == "writing")
-                            {
-                                return Err(Error("RESOURCE_RECOVERY_PENDING"));
-                            }
-                        }
-                        let configuration = match hardware.read_configuration().await {
-                            Ok(configuration) => configuration,
-                            Err(error)
-                                if matches!(
-                                    error.0,
-                                    "UNSUPPORTED_CONFIGURATION" | "CONFIGURATION_CHANGED"
-                                ) =>
-                            {
-                                eprintln!("Device {id} configuration readback: {error}");
-                                None
-                            }
-                            Err(error) => return Err(error),
-                        };
-                        if let Some(configuration) = &configuration {
-                            // Consume the latest status after the chunk sequence,
-                            // including notifications observed during readback.
-                            status = hardware.refresh().await?;
-                            if let Some(brightness) = configuration.device.brightness_percent
-                                && status.brightness
-                                    != (1..=100).contains(&brightness).then_some(brightness)
-                            {
-                                return Err(Error("CONFIGURATION_CHANGED"));
-                            }
-                        }
-                        Ok((status, configuration))
-                    }
-                    .await;
-                    match result {
-                        Ok((status, configuration)) => {
+                    match self
+                        .open_connection(&id, hardware.as_mut(), recover_oled, seed_mock)
+                        .await
+                    {
+                        Ok(true) => {
                             connected = true;
                             if manual {
                                 self.pairing.verified(&id);
                             }
                             recover_oled = false;
-                            if let Some(configuration) = configuration {
-                                let mut state = self.state.lock().await;
-                                let entry = state.devices.get_mut(&id).unwrap();
-                                entry.readback_supported = true;
-                                entry.document.configuration =
-                                    configuration.complete_configuration();
-                                entry.document.readback = Some(configuration);
-                                entry.document.base_token = Uuid::new_v4().to_string();
-                                state.emit("configuration.changed", json!({"deviceId": id}));
-                            }
-                            self.publish_hardware(&id, &status, hardware.information())
-                                .await;
-                            if seed_mock {
-                                let mut state = self.state.lock().await;
-                                state.devices.get_mut(&id).unwrap().document.configuration =
-                                    Some(Configuration::mock_defaults());
-                                state.emit("configuration.changed", json!({"deviceId": id}));
-                                seed_mock = false;
-                            }
+                            seed_mock = false;
                         }
+                        Ok(false) => {}
                         Err(error) => {
-                            if error.0 == "BLE_PAIRING_LOST" {
-                                self.pairing.pause(&id);
-                            }
-                            eprintln!("Device {id}: {error}");
-                            let _ = hardware.disconnect().await;
+                            self.connection_failed(&id, hardware.as_mut(), error).await;
                             connected = false;
-                            self.disconnected(&id).await;
                         }
                     }
                 }

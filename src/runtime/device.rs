@@ -1,4 +1,7 @@
-use super::{Runtime, state::Job};
+use super::{
+    Runtime,
+    state::{Job, State},
+};
 use crate::{
     ahakey::state::HardwareState,
     error::{Error, Result},
@@ -104,61 +107,10 @@ impl Runtime {
         hardware: &HardwareState,
         information: Option<crate::ahakey::information::DeviceInformation>,
     ) {
-        crate::debug::event("device.state", || {
-            json!({
-                "deviceId":id, "workMode":hardware.work_mode, "lightMode":hardware.light_mode,
-                "battery":hardware.battery, "leverPosition":hardware.lever_position, "brightness":hardware.brightness,
-            })
-        });
-        let mut state = self.state.lock().await;
-        let entry = state.devices.get_mut(id).unwrap();
-        let old = entry.device.clone();
-        entry.device.connection_state = "ready".into();
-        entry.device.manual_connection_required = None;
-        entry.device.battery_percent = hardware.battery;
-        entry.device.work_mode = Some(hardware.work_mode);
-        entry.device.light_mode = (hardware.light_mode <= 16).then_some(hardware.light_mode);
-        entry.device.lever_position = hardware.lever_position;
-        entry.device.lever = information
-            .as_ref()
-            .and_then(|i| i.lever.as_ref())
-            .and_then(|bindings| bindings.assigned_action(hardware.lever_position))
-            .map(|action| action.as_str().to_owned());
-        entry.device.information = information;
-        entry.lighting_supported = hardware.brightness.is_some();
-        let device = entry.device.clone();
-        if old.connection_state == "ready"
-            && old.work_mode != device.work_mode
-            && state.hooks.preferences.device_id.as_deref() == Some(id)
-        {
-            state.hooks.deactivate();
-            let view = json!(state.hooks);
-            state.emit("hooks.changed", view);
-        }
-        let entry = state.devices.get_mut(id).unwrap();
-        let known_brightness = entry
-            .document
-            .configuration
-            .as_ref()
-            .map(|config| config.device.brightness_percent)
-            .or_else(|| {
-                entry
-                    .document
-                    .readback
-                    .as_ref()
-                    .and_then(|readback| readback.device.brightness_percent)
-            });
-        let external_change = known_brightness.is_some_and(|brightness| {
-            (1..=100).contains(&brightness).then_some(brightness) != hardware.brightness
-        });
-        if external_change {
-            state.invalidate(id);
-        }
-        state.reconcile_voice_route();
-        state.restore_features();
-        if old != device {
-            state.emit("device.changed", json!(device));
-        }
+        self.state
+            .lock()
+            .await
+            .publish_hardware(id, hardware, information);
     }
     pub(super) async fn publish_information(
         &self,
@@ -211,5 +163,69 @@ impl Runtime {
         let device = entry.device.clone();
         state.reconcile_voice_route();
         state.emit("device.changed", json!(device));
+    }
+}
+
+impl State {
+    pub(super) fn publish_hardware(
+        &mut self,
+        id: &str,
+        hardware: &HardwareState,
+        information: Option<crate::ahakey::information::DeviceInformation>,
+    ) {
+        crate::debug::event("device.state", || {
+            json!({
+                "deviceId":id, "workMode":hardware.work_mode, "lightMode":hardware.light_mode,
+                "battery":hardware.battery, "leverPosition":hardware.lever_position, "brightness":hardware.brightness,
+            })
+        });
+        let entry = self.devices.get_mut(id).unwrap();
+        let old = entry.device.clone();
+        entry.device.connection_state = "ready".into();
+        entry.device.manual_connection_required = None;
+        entry.device.battery_percent = hardware.battery;
+        entry.device.work_mode = Some(hardware.work_mode);
+        entry.device.light_mode = (hardware.light_mode <= 16).then_some(hardware.light_mode);
+        entry.device.lever_position = hardware.lever_position;
+        entry.device.lever = information
+            .as_ref()
+            .and_then(|i| i.lever.as_ref())
+            .and_then(|bindings| bindings.assigned_action(hardware.lever_position))
+            .map(|action| action.as_str().to_owned());
+        entry.device.information = information;
+        entry.lighting_supported = hardware.brightness.is_some();
+        let device = entry.device.clone();
+        if old.connection_state == "ready"
+            && old.work_mode != device.work_mode
+            && self.hooks.preferences.device_id.as_deref() == Some(id)
+        {
+            self.hooks.deactivate();
+            let view = json!(self.hooks);
+            self.emit("hooks.changed", view);
+        }
+        let entry = self.devices.get_mut(id).unwrap();
+        let known_brightness = entry
+            .document
+            .configuration
+            .as_ref()
+            .map(|config| config.device.brightness_percent)
+            .or_else(|| {
+                entry
+                    .document
+                    .readback
+                    .as_ref()
+                    .and_then(|readback| readback.device.brightness_percent)
+            });
+        let external_change = known_brightness.is_some_and(|brightness| {
+            (1..=100).contains(&brightness).then_some(brightness) != hardware.brightness
+        });
+        if external_change {
+            self.invalidate(id);
+        }
+        self.reconcile_voice_route();
+        self.restore_features();
+        if old != device {
+            self.emit("device.changed", json!(device));
+        }
     }
 }

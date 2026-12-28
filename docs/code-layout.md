@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | 程序启动 | `src/app/` | 解析参数、加载显式初始化配置、启动后台任务、处理退出信号 |
 | 设备发现 | `src/protocol/ble.rs` | 查找已连接设备、扫描、匹配和注册 X1 |
+| 建立连接 | [runtime/connection.rs](../src/runtime/connection.rs) | 校验连接读回结果和最新状态，按当前连接意图发布就绪状态 |
 | 设备所有权 | `src/runtime/worker.rs` | 唯一持有 Hardware 的循环，串行处理连接、读取和写入 |
 | 状态与事件 | `src/runtime/state.rs`、`device.rs` | 快照、事件顺序、输入状态、连接意图、设备状态及基线失效 |
 | 配置与改键 | `src/configuration/`、`src/runtime/configuration.rs` | 配置模型、校验、作用范围、读回模型与设备写入调度 |
@@ -50,6 +51,12 @@
 - `storage/journal.rs` 管理记录与恢复；`atomic.rs` 是 discovery、journal 和图片资源共用的私有文件原子写入实现。
 
 新增功能时，将参数和数据放入对应功能模型，将执行流程放入 Runtime 对应功能文件，将固件字节处理留在具体型号目录。WebSocket 收发循环不编排设备步骤，图片处理不自行建立蓝牙连接。
+
+## 断开与重连
+
+[worker.rs](../src/runtime/worker.rs) 串行操作硬件。自动连接和手动连接都经过 [connection.rs](../src/runtime/connection.rs)。配置读回可能持续多帧，完成时要用最新的通知核对亮度，再持有状态锁核对连接意图。期间用户主动断开时，不能发布这次连接的就绪事件或配置。
+
+建立新连接后，旧的失败或取消记录不再代表新连接的读取结果。用户显式发起的读取由 [readback.rs](../src/runtime/readback.rs) 跟踪，内部重试保留原请求 ID。取消应答要等设备释放读取占用。
 
 ## 新增协议方法
 
