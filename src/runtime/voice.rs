@@ -124,11 +124,7 @@ impl Runtime {
             return Err(Error("VOICE_BUSY"));
         }
         match action {
-            "start" => {
-                state.voice.start()?;
-                state.voice.reset_press();
-                state.voice.session_auto_insert = false;
-            }
+            "start" => state.voice.start()?,
             "stop" => state.voice.stop()?,
             "cancel" | "clear" => state.voice.cancel()?,
             "permissions" | "refresh" => state.voice.send(json!({"command":action}))?,

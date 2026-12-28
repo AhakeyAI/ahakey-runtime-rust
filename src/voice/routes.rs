@@ -1,11 +1,20 @@
 //! Applied host choices belong to a device and mode. A keyboard byte is not
 //! permission to turn a custom F18/F19 shortcut into recording or Fn.
+use super::Gesture;
 use crate::{
     configuration::Action,
     error::{Error, Result},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+pub(super) const TRANSCRIPTION_KEY: u8 = 109; // F18
+pub(super) const FN_KEY: u8 = 110; // F19
+pub(super) const DICTATION_USAGE: u16 = 207;
+pub(super) const THRESHOLD_MS: std::ops::RangeInclusive<u16> = 200..=2_000;
+pub(super) fn default_threshold() -> u16 {
+    500
+}
 
 pub type Store = BTreeMap<String, BTreeMap<u8, Applied>>;
 
@@ -25,15 +34,17 @@ pub struct Policy {
     pub long_press_aha_type: bool,
     pub long_press_threshold_ms: u16,
 }
+
 impl Default for Policy {
     fn default() -> Self {
         Self {
             short_press_aha_type: false,
             long_press_aha_type: false,
-            long_press_threshold_ms: 500,
+            long_press_threshold_ms: default_threshold(),
         }
     }
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
@@ -63,15 +74,28 @@ pub struct Conflict {
 }
 
 impl Settings {
+    pub(super) fn uses_aha_type(&self, gesture: Gesture) -> bool {
+        self.preset == Preset::AppTranscription
+            && match gesture {
+                Gesture::ShortPress => self.policy.short_press_aha_type,
+                Gesture::LongPress => self.policy.long_press_aha_type,
+            }
+    }
+
     pub fn validate(&self, action: &Action) -> Result<()> {
         action.validate_key(0)?;
-        if !(200..=2000).contains(&self.policy.long_press_threshold_ms) {
+        if !THRESHOLD_MS.contains(&self.policy.long_press_threshold_ms) {
             return Err(Error("INVALID_PARAMS"));
         }
         let matches = match self.preset {
-            Preset::SystemDictation => *action == Action::Consumer { usage: 207 },
-            Preset::AppTranscription => *action == shortcut(109),
-            Preset::FnGlobe => *action == shortcut(110),
+            Preset::SystemDictation => {
+                *action
+                    == Action::Consumer {
+                        usage: DICTATION_USAGE,
+                    }
+            }
+            Preset::AppTranscription => *action == shortcut(TRANSCRIPTION_KEY),
+            Preset::FnGlobe => *action == shortcut(FN_KEY),
             Preset::Custom => true,
         };
         if !matches {
@@ -80,17 +104,20 @@ impl Settings {
         Ok(())
     }
 }
+
 pub fn shortcut(key_code: u8) -> Action {
     Action::Shortcut {
         modifiers: vec![],
         key_code,
     }
 }
+
 impl Applied {
     pub fn validate(&self) -> Result<()> {
         self.settings.validate(&self.action)
     }
 }
+
 impl Edit {
     pub fn validate(&self, action: &Action) -> Result<()> {
         self.settings.validate(action)?;

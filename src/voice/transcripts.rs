@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+pub(super) const MAX_CHARS: usize = 16_384;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
@@ -90,7 +92,7 @@ impl Store {
             .ok_or(Error("VOICE_TRANSCRIPT_NOT_FOUND"))
     }
     pub fn edit(&mut self, id: &str, revision: u64, text: String) -> Result<Entry> {
-        if text.chars().count() > 16_384 {
+        if text.chars().count() > MAX_CHARS {
             return Err(Error("INVALID_PARAMS"));
         }
         let entry = self

@@ -1,4 +1,5 @@
 //! An explicit four-mode desktop takeover. The accepted request is the backup.
+use super::routes::{TRANSCRIPTION_KEY, shortcut};
 use crate::{
     configuration::Action,
     error::{Error, Result},
@@ -44,12 +45,12 @@ impl Snapshot {
         let mut next = self.clone();
         next.voice_state = 3;
         for key in &mut next.keys {
-            key.action = super::routes::shortcut(109);
+            key.action = shortcut(TRANSCRIPTION_KEY);
             key.raw_binding = vec![0; 100];
-            key.raw_binding[..3].copy_from_slice(&[0x73, 1, 109]);
+            key.raw_binding[..3].copy_from_slice(&[0x73, 1, TRANSCRIPTION_KEY]);
             if key.route.is_some() {
                 let mut route = vec![0; 102];
-                route[..5].copy_from_slice(&[0, 3, 0x73, 1, 109]);
+                route[..5].copy_from_slice(&[0, 3, 0x73, 1, TRANSCRIPTION_KEY]);
                 key.route = Some(route);
             }
         }

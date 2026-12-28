@@ -1,5 +1,6 @@
 use super::*;
 use crate::cloud::{Failure, Processed};
+use serde_json::{Value, json};
 
 fn ready() -> (Controller, tokio::sync::mpsc::Receiver<Value>) {
     let mut c = Controller::new(Preferences {
@@ -78,7 +79,12 @@ fn cloud_eligibility_timeout_and_session_ownership() {
         c.start_gesture(gesture).unwrap();
         finish(&mut c);
         assert!(c.pending_processing.is_none());
-        assert_eq!(drain(&mut rx), ["start", "stop", "insert"]);
+        if gesture.is_some() {
+            assert_eq!(drain(&mut rx), ["start", "stop", "insert"]);
+        } else {
+            assert_eq!(drain(&mut rx), ["start", "stop"]);
+            assert_eq!(c.view.deferred_transcripts[0].preview, "原文");
+        }
     }
 
     {
@@ -116,6 +122,10 @@ fn cloud_eligibility_timeout_and_session_ownership() {
         assert_eq!(command["text"], "原文");
         assert_eq!(command["failure"], "AHATYPE_TIMEOUT");
         assert_eq!(c.view.status, "inserting");
+        c.cancel().unwrap();
+        assert!(c.pending_processing.is_none());
+        assert!(c.view.processing_error.is_none());
+        assert!(!c.session_auto_insert);
     }
 
     {
@@ -137,5 +147,9 @@ fn cloud_eligibility_timeout_and_session_ownership() {
             c.view.processing_error.as_deref(),
             Some("AHATYPE_HELPER_UPDATE_REQUIRED")
         );
+        c.native_event(json!({"type":"cancelled","sessionId":c.view.session_id}));
+        assert_eq!(c.view.status, "idle");
+        assert!(c.view.processing_error.is_none());
+        assert!(!c.session_auto_insert);
     }
 }

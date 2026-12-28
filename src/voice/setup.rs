@@ -1,5 +1,7 @@
 //! First-use host routing is derived from observed keyboard facts, not factory guesses.
-use super::routes::{Applied, Policy, Preset, Settings, shortcut};
+use super::routes::{
+    Applied, DICTATION_USAGE, FN_KEY, Policy, Preset, Settings, TRANSCRIPTION_KEY, shortcut,
+};
 use crate::configuration::{Action, ReadbackKey};
 use serde::{Deserialize, Serialize};
 
@@ -40,7 +42,9 @@ pub enum Request {
 
 pub fn effective_action(key: &ReadbackKey) -> Option<Action> {
     if key.voice_route.is_none() && key.legacy_voice_state == Some(2) {
-        Some(Action::Consumer { usage: 207 })
+        Some(Action::Consumer {
+            usage: DICTATION_USAGE,
+        })
     } else {
         key.action.clone()
     }
@@ -60,13 +64,16 @@ pub fn observe(mode: u8, key: Option<&ReadbackKey>, saved: Option<&Applied>) -> 
         if let Some(saved) = saved.filter(|saved| saved.action == action) {
             return Some(saved.clone());
         }
-        let preset = if action == (Action::Consumer { usage: 207 }) {
+        let preset = if action
+            == (Action::Consumer {
+                usage: DICTATION_USAGE,
+            }) {
             Preset::SystemDictation
-        } else if action == shortcut(109)
+        } else if action == shortcut(TRANSCRIPTION_KEY)
             && saved.is_none_or(|s| s.settings.preset != Preset::Custom)
         {
             Preset::AppTranscription
-        } else if mode == 1 && action == shortcut(110) {
+        } else if mode == 1 && action == shortcut(FN_KEY) {
             Preset::FnGlobe
         } else {
             Preset::Custom
