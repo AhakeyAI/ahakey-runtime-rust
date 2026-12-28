@@ -2,10 +2,11 @@
 use super::{
     MAX_MESSAGE_BYTES,
     client::ClientSession,
-    protocol::{Request, failure, request_valid},
+    method::Method,
+    protocol::{Request, failure, parse_request},
     server::validate_upgrade,
 };
-use crate::{runtime::Runtime, wire::METHODS};
+use crate::runtime::Runtime;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -54,46 +55,34 @@ pub(super) async fn session(
             }
             message = socket.next() => {
                 let Some(message) = message else { break; };
-                let text = match message? {
-                    Message::Text(text) => text,
-                    Message::Binary(bytes) => {
-                        let reply = client.binary(&bytes);
-                        tokio::time::timeout(Duration::from_secs(5), socket.send(Message::Text(reply.to_string().into()))).await??;
-                        continue;
-                    },
+                match message? {
                     Message::Close(_) => break,
-                    Message::Ping(_) | Message::Pong(_) => { socket.flush().await?; continue; },
+                    Message::Ping(_) | Message::Pong(_) => {
+                        socket.flush().await?;
+                        continue;
+                    }
+                    Message::Binary(bytes) => client.binary(&bytes),
+                    Message::Text(text) => match parse_request(&text) {
+                        Err(error) => error,
+                        Ok(None) => continue,
+                        Ok(Some(request)) => {
+                            let started = std::time::Instant::now();
+                            let outcome = if client.authenticated
+                                && let Some(limit) = request.method.observation_limit(&request.params)
+                            {
+                                if observations.len() < limit {
+                                    observations.push(observe(runtime.clone(), request));
+                                    continue;
+                                }
+                                Err(crate::error::Error("BUSY"))
+                            } else {
+                                client.request(&runtime, &token, request.method, request.params).await
+                            };
+                            response(started, request.method, request.id, outcome)
+                        }
+                    },
                     _ => break,
-                };
-                let value: Value = match serde_json::from_str(&text) {
-                    Ok(value) => value,
-                    Err(_) => {
-                        tokio::time::timeout(Duration::from_secs(5), socket.send(Message::Text(failure(Value::Null, -32700, "PARSE_ERROR").to_string().into()))).await??;
-                        continue;
-                    }
-                };
-                // v1 only accepts requests; valid notifications receive no response or side effects.
-                if value.is_object() && value.get("id").is_none() && value["jsonrpc"] == "2.0" && value["method"].is_string() { continue; }
-                let request: Request = match serde_json::from_value(value) {
-                    Ok(request) if request_valid(&request) => request,
-                    _ => {
-                        tokio::time::timeout(Duration::from_secs(5), socket.send(Message::Text(failure(Value::Null, -32600, "INVALID_REQUEST").to_string().into()))).await??;
-                        continue;
-                    }
-                };
-                let started = std::time::Instant::now();
-                // Reserve one extra slot for cancellation even with four blocked reads.
-                let capacity=if request.method=="configuration.cancelRead" {5} else {4};
-                if client.authenticated && observation(&request) && observations.len() < capacity {
-                    observations.push(observe(runtime.clone(),request));
-                    continue;
                 }
-                let outcome = if client.authenticated && observation(&request) {
-                    Err(crate::error::Error("BUSY"))
-                } else {
-                    client.request(&runtime,&token,&request.method,request.params).await
-                };
-                response(started,request.method,request.id,outcome)
             }
         };
         // One writer per connection, always send client.subscription response before queued events.
@@ -106,36 +95,21 @@ pub(super) async fn session(
     Ok(())
 }
 
-fn observation(request: &Request) -> bool {
-    match request.method.as_str() {
-        "voice.handoff" | "voice.initialize" => matches!(
-            request.params["action"].as_str(),
-            Some("prepare" | "verify")
-        ),
-        "configuration.cancelRead" => true,
-        "voice.setup" => request.params["action"] == "prepare",
-        "lever.get" | "oled.get" => request.params.get("readId").is_some(),
-        "device.control" => matches!(
-            request.params["control"]["action"].as_str(),
-            Some("readLights" | "readRestore" | "readStandby" | "verifyRestore")
-        ),
-        _ => false,
-    }
-}
 async fn observe(runtime: Arc<Runtime>, request: Request) -> Value {
     let started = std::time::Instant::now();
-    let result = super::dispatch::dispatch(&runtime, &request.method, request.params).await;
+    let result = super::dispatch::dispatch(&runtime, request.method, request.params).await;
     response(started, request.method, request.id, result)
 }
+
 fn response(
     started: std::time::Instant,
-    method: String,
+    method: Method,
     id: String,
     outcome: crate::error::Result<Value>,
 ) -> Value {
     crate::debug::event("ipc.request", || {
         json!({
-            "method":if method == "runtime.hello" || METHODS.contains(&method.as_str()) { method.as_str() } else { "unknown" },
+            "method":method.name(),
             "durationMs":started.elapsed().as_secs_f64() * 1000.0,
             "error":outcome.as_ref().err().map(|error| error.0),
         })

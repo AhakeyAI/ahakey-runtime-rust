@@ -14,7 +14,34 @@ async fn smoke_websocket_auth_validation_save_and_reconnect() {
         let bad=client.call("runtime.hello",json!({"protocol":{"major":1,"minor":0},"client":{"name":"test","version":"1","kind":"studio"},"token":"bad"})).await;
         assert_eq!(bad["error"]["data"]["code"], "PERMISSION_DENIED");
         assert!(client.subscribe().await.get("result").is_none());
-        client.hello().await;
+        let handshake = client.hello().await;
+        let methods = handshake["result"]["methods"].as_array().unwrap();
+        assert_eq!(
+            handshake["result"]["methods"],
+            json!(ahakey_runtime_rust::wire::METHODS)
+        );
+        let unique: std::collections::HashSet<_> =
+            methods.iter().map(|name| name.as_str().unwrap()).collect();
+        assert_eq!(unique.len(), methods.len());
+        assert!(!unique.contains("runtime.hello"));
+        client.socket.send(Message::Text("{".into())).await.unwrap();
+        assert_eq!(client.receive().await["error"]["code"], -32700);
+        // Notifications are ignored, and a non-string method must remain an invalid request.
+        for text in [
+            r#"{"jsonrpc":"2.0","method":"device.disconnect","params":{"deviceId":"test-x1"}}"#,
+            r#"{"jsonrpc":"2.0","id":"bad","method":42}"#,
+        ] {
+            client
+                .socket
+                .send(Message::Text(text.into()))
+                .await
+                .unwrap();
+        }
+        assert_eq!(client.receive().await["error"]["code"], -32600);
+        assert_eq!(
+            runtime.subscribe().await.0["devices"][0]["connectionState"],
+            "ready"
+        );
         let response = client
             .call("device.connect", json!({"deviceId":"test-x1","extra":true}))
             .await;

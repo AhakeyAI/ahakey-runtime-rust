@@ -1,13 +1,23 @@
 //! Business-method dispatch; no socket IO or per-client transfer ownership.
+use super::method::Method;
 use super::protocol::{DeviceParams, OperationParams, decode};
 use crate::{
     error::{Error, Result},
     runtime::Runtime,
 };
 use serde_json::{Value, json};
-pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> Result<Value> {
+
+// Admission reports the operation id and state. Verification always comes from the journal.
+fn receipt(operation: crate::operation::Operation) -> Value {
+    json!({"operationId":operation.operation_id,"status":operation.status})
+}
+
+pub(super) async fn dispatch(runtime: &Runtime, method: Method, params: Value) -> Result<Value> {
     let mut params = params;
-    let read_id = if matches!(method, "lever.get" | "oled.get" | "device.control") {
+    let read_id = if matches!(
+        method,
+        Method::LeverGet | Method::OledGet | Method::DeviceControl
+    ) {
         if let Some(value) = params.as_object_mut().and_then(|p| p.remove("readId")) {
             Some(decode::<uuid::Uuid>(value)?.to_string())
         } else {
@@ -17,9 +27,9 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
         None
     };
     match method {
-        "hooks.get" => Ok(runtime.hooks().await),
-        "hooks.configure" => runtime.configure_hooks(decode(params)?).await,
-        "hooks.terminalEvent" => {
+        Method::HooksGet => Ok(runtime.hooks().await),
+        Method::HooksConfigure => runtime.configure_hooks(decode(params)?).await,
+        Method::HooksTerminalEvent => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Located {
@@ -32,7 +42,7 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
                 .host_event(located.event, located.host, Some(located.terminal))
                 .await
         }
-        "hooks.foreground" => {
+        Method::HooksForeground => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields, rename_all = "camelCase")]
             struct Focus {
@@ -44,7 +54,7 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
                 .foreground(&focus.connection_id, focus.terminal)
                 .await
         }
-        "hooks.hostEvent" => {
+        Method::HooksHostEvent => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Hosted {
@@ -56,8 +66,8 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
                 .host_event(hosted.event, Some(hosted.host), None)
                 .await
         }
-        "hooks.event" => runtime.hook_event(decode(params)?).await,
-        "hooks.poll" | "hooks.decide" => {
+        Method::HooksEvent => runtime.hook_event(decode(params)?).await,
+        Method::HooksPoll | Method::HooksDecide => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
             struct Request {
@@ -65,7 +75,7 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
                 decision: Option<String>,
             }
             let request: Request = decode(params)?;
-            if method == "hooks.poll" {
+            if method == Method::HooksPoll {
                 runtime.hook_poll(&request.request_id).await
             } else {
                 runtime
@@ -76,7 +86,7 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
                     .await
             }
         }
-        "hooks.select" => {
+        Method::HooksSelect => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
             struct Selection {
@@ -88,11 +98,11 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
                 .hook_select(selection.request_id, selection.learning)
                 .await
         }
-        "voice.transcript" => runtime.voice_transcript(decode(params)?).await,
-        "ahatype.get" => Ok(json!(runtime.ahatype().await)),
-        "ahatype.control" => Ok(json!(runtime.control_ahatype(decode(params)?).await?)),
-        "voice.get" => Ok(json!(runtime.voice().await)),
-        "voice.routes" => {
+        Method::VoiceTranscript => runtime.voice_transcript(decode(params)?).await,
+        Method::AhaTypeGet => Ok(json!(runtime.ahatype().await)),
+        Method::AhaTypeControl => Ok(json!(runtime.control_ahatype(decode(params)?).await?)),
+        Method::VoiceGet => Ok(json!(runtime.voice().await)),
+        Method::VoiceRoutes => {
             let params: DeviceParams = decode(params)?;
             runtime.configuration(&params.device_id).await?;
             Ok(json!(
@@ -105,11 +115,11 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
                     .unwrap_or_default()
             ))
         }
-        "voice.setup" => runtime.voice_setup(decode(params)?).await,
-        "voice.initialize" => runtime.voice_initialization(decode(params)?).await,
-        "voice.handoff" => runtime.voice_handoff(decode(params)?).await,
-        "voice.configure" => Ok(json!(runtime.configure_voice(decode(params)?).await?)),
-        "voice.control" => {
+        Method::VoiceSetup => runtime.voice_setup(decode(params)?).await,
+        Method::VoiceInitialize => runtime.voice_initialization(decode(params)?).await,
+        Method::VoiceHandoff => runtime.voice_handoff(decode(params)?).await,
+        Method::VoiceConfigure => Ok(json!(runtime.configure_voice(decode(params)?).await?)),
+        Method::VoiceControl => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
             struct Control {
@@ -123,7 +133,7 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
                     .await?
             ))
         }
-        "device.scan" => {
+        Method::DeviceScan => {
             if !params.is_object() {
                 return Err(Error("INVALID_PARAMS"));
             }
@@ -133,7 +143,7 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
             let _: Empty = decode(params)?;
             Ok(json!(runtime.request_device_scan().await?))
         }
-        "configuration.cancelRead" => {
+        Method::ConfigurationCancelRead => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
             struct CancelRead {
@@ -146,7 +156,7 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
                 .await?;
             Ok(json!({"cancelled":cancelled}))
         }
-        "configuration.readComponent" => {
+        Method::ConfigurationReadComponent => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
             struct Request {
@@ -160,24 +170,24 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
                     .await?
             ))
         }
-        "configuration.read" => {
+        Method::ConfigurationRead => {
             let params: DeviceParams = decode(params)?;
             Ok(json!(runtime.read_configuration(&params.device_id).await?))
         }
-        "configuration.get" => {
+        Method::ConfigurationGet => {
             let params: DeviceParams = decode(params)?;
             Ok(json!(runtime.configuration(&params.device_id).await?))
         }
-        "lever.edit" => {
+        Method::LeverEdit => {
             let operation = runtime.edit_lever(decode(params)?).await?;
-            Ok(json!({"operationId":operation.operation_id,"status":operation.status}))
+            Ok(receipt(operation))
         }
-        "device.control" => {
+        Method::DeviceControl => {
             runtime
                 .device_control_with_id(decode(params)?, read_id)
                 .await
         }
-        "lever.get" => {
+        Method::LeverGet => {
             let params: DeviceParams = decode(params)?;
             Ok(json!(
                 runtime
@@ -185,7 +195,7 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
                     .await?
             ))
         }
-        "oled.get" => {
+        Method::OledGet => {
             let params: DeviceParams = decode(params)?;
             Ok(json!(
                 runtime
@@ -193,90 +203,62 @@ pub(super) async fn dispatch(runtime: &Runtime, method: &str, params: Value) -> 
                     .await?
             ))
         }
-        "oled.edit" => {
+        Method::OledEdit => {
             let operation = runtime.edit_oled(decode(params)?).await?;
-            Ok(json!({"operationId":operation.operation_id,"status":operation.status}))
+            Ok(receipt(operation))
         }
-        "resource.preview" => {
-            use crate::oled::{FRAME_BYTES, HEIGHT, WIDTH};
-            use std::fmt::Write;
-            #[derive(serde::Deserialize)]
-            #[serde(rename_all = "camelCase", deny_unknown_fields)]
-            struct Preview {
-                resource_id: String,
-            }
-            let args: Preview = decode(params)?;
-            let asset = runtime.resources.load(&args.resource_id).await?;
-            // Only the visible pixels. The firmware padding is not a row stride.
-            // At twelve frames the maximum response is 614,400 hex digits.
-            let visible = (WIDTH * HEIGHT * 2) as usize;
-            let mut pixels = String::with_capacity(2 * visible * asset.info.frame_count as usize);
-            for frame in asset.bytes.as_chunks::<FRAME_BYTES>().0 {
-                for byte in &frame[..visible] {
-                    write!(&mut pixels, "{byte:02x}").unwrap();
-                }
-            }
-            Ok(json!({"resourceId":args.resource_id,"rgb565":pixels}))
-        }
-        "resource.limitFrames" => {
-            #[derive(serde::Deserialize)]
-            #[serde(rename_all = "camelCase", deny_unknown_fields)]
-            struct Limit {
-                resource_id: String,
-                max_frames: u16,
-            }
-            let args: Limit = decode(params)?;
-            Ok(json!(
-                runtime
-                    .resources
-                    .limit_frames(&args.resource_id, args.max_frames)
-                    .await?
-            ))
-        }
-        "oled.upload" => {
+        Method::ResourcePreview => super::resources::preview(runtime, params).await,
+        Method::ResourceLimitFrames => super::resources::limit_frames(runtime, params).await,
+        Method::OledUpload => {
             let operation = runtime.upload_oled(decode(params)?).await?;
-            Ok(json!({"operationId":operation.operation_id,"status":operation.status}))
+            Ok(receipt(operation))
         }
-        "operation.pause" | "operation.resume" => {
+        Method::OperationPause | Method::OperationResume => {
             let params: OperationParams = decode(params)?;
-            let operation = if method == "operation.pause" {
+            let operation = if method == Method::OperationPause {
                 runtime.pause_operation(&params.operation_id).await?
             } else {
                 runtime.resume_operation(&params.operation_id).await?
             };
             Ok(json!(operation))
         }
-        "operation.get" => {
+        Method::OperationGet => {
             let params: OperationParams = decode(params)?;
             Ok(json!(runtime.operation(&params.operation_id).await?))
         }
-        "configuration.patch" | "brightness.edit" => {
+        Method::ConfigurationPatch | Method::BrightnessEdit => {
             let request: crate::configuration::patch::ConfigurationPatch = decode(params)?;
-            if method == "brightness.edit" {
+            if method == Method::BrightnessEdit {
                 request.validate_brightness_editor()?;
             }
             let operation = runtime.patch_configuration(request).await?;
-            Ok(json!({"operationId":operation.operation_id,"status":operation.status}))
+            Ok(receipt(operation))
         }
-        "keymap.apply" | "keymap.edit" => {
+        Method::KeymapApply | Method::KeymapEdit => {
             let request: crate::configuration::keymap::KeymapApply = decode(params)?;
-            if method == "keymap.edit" {
+            if method == Method::KeymapEdit {
                 request.validate_editor()?;
             }
             let operation = runtime.apply_keymap(request).await?;
-            Ok(json!({"operationId":operation.operation_id,"status":operation.status}))
+            Ok(receipt(operation))
         }
-        "configuration.apply" => {
+        Method::ConfigurationApply => {
             let operation = runtime.apply(decode(params)?).await?;
-            Ok(json!({"operationId":operation.operation_id,"status":operation.status}))
+            Ok(receipt(operation))
         }
-        "device.connect" | "device.disconnect" => {
+        Method::DeviceConnect | Method::DeviceDisconnect => {
             let params: DeviceParams = decode(params)?;
             runtime
-                .connect(&params.device_id, method == "device.connect")
+                .connect(&params.device_id, method == Method::DeviceConnect)
                 .await?;
             Ok(json!({}))
         }
-        _ => Err(Error("UNSUPPORTED_CAPABILITY")),
+        // Handshake, subscription and upload ownership belong to ClientSession.
+        Method::Hello
+        | Method::RuntimeSubscribe
+        | Method::ResourceBegin
+        | Method::ResourceFinish
+        | Method::ResourceAbort
+        | Method::Unknown => Err(Error("UNSUPPORTED_CAPABILITY")),
     }
 }

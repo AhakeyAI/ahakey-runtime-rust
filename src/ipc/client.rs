@@ -2,6 +2,7 @@
 use super::MAX_MESSAGE_BYTES;
 use super::{
     dispatch::dispatch,
+    method::Method,
     protocol::{Hello, Subscribe, decode, token_matches},
     resources,
 };
@@ -14,6 +15,7 @@ use crate::{
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use uuid::Uuid;
+
 #[derive(Default)]
 pub(super) struct ClientSession {
     pub(super) authenticated: bool,
@@ -25,16 +27,16 @@ impl ClientSession {
         &mut self,
         runtime: &Runtime,
         token: &str,
-        method: &str,
+        method: Method,
         params: Value,
     ) -> Result<Value> {
         match method {
-            "runtime.hello" => self.hello(runtime, token, params),
+            Method::Hello => self.hello(runtime, token, params),
             _ if !self.authenticated => Err(Error("PERMISSION_DENIED")),
-            "runtime.subscribe" => self.subscribe(runtime, params).await,
-            "resource.begin" => resources::begin(&mut self.transfer, params),
-            "resource.finish" => resources::finish(runtime, &mut self.transfer, params).await,
-            "resource.abort" => resources::abort(&mut self.transfer, params),
+            Method::RuntimeSubscribe => self.subscribe(runtime, params).await,
+            Method::ResourceBegin => resources::begin(&mut self.transfer, params),
+            Method::ResourceFinish => resources::finish(runtime, &mut self.transfer, params).await,
+            Method::ResourceAbort => resources::abort(&mut self.transfer, params),
             _ => dispatch(runtime, method, params).await,
         }
     }

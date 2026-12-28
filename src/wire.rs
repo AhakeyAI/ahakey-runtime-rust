@@ -1,54 +1,8 @@
 use crate::configuration::{Configuration, ConfigurationReadback};
 use serde::{Deserialize, Serialize};
 
-pub const METHODS: &[&str] = &[
-    "hooks.get",
-    "hooks.configure",
-    "hooks.event",
-    "hooks.hostEvent",
-    "hooks.terminalEvent",
-    "hooks.foreground",
-    "hooks.poll",
-    "hooks.decide",
-    "hooks.select",
-    "ahatype.get",
-    "ahatype.control",
-    "voice.get",
-    "voice.routes",
-    "voice.setup",
-    "voice.initialize",
-    "voice.handoff",
-    "voice.transcript",
-    "voice.configure",
-    "voice.control",
-    "runtime.subscribe",
-    "configuration.get",
-    "configuration.read",
-    "configuration.readComponent",
-    "configuration.cancelRead",
-    "configuration.apply",
-    "configuration.patch",
-    "brightness.edit",
-    "keymap.apply",
-    "keymap.edit",
-    "operation.get",
-    "device.connect",
-    "device.disconnect",
-    "device.scan",
-    "device.control",
-    "lever.get",
-    "lever.edit",
-    "resource.begin",
-    "resource.finish",
-    "resource.abort",
-    "oled.get",
-    "oled.edit",
-    "resource.preview",
-    "resource.limitFrames",
-    "oled.upload",
-    "operation.pause",
-    "operation.resume",
-];
+/// Methods advertised by the authenticated v1 handshake, in wire order.
+pub use crate::ipc::METHODS;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
