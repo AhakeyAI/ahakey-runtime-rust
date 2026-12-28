@@ -1,6 +1,6 @@
 # Runtime 代码目录
 
-代码按功能分组。此次重构只调整职责、文件位置和内部可见性，保留原有 WebSocket 消息、操作记录格式、CLI 参数与 Rust 公共导入路径。
+代码按功能分组。调用方通过稳定的公开入口使用各个模块，内部文件按模型、执行和外部接口分工。
 
 ## 功能定位
 
@@ -14,7 +14,9 @@
 | 图片处理 | `src/oled/` | 图片解码、RGB565 编码、哈希、资源存储和二进制文件接收 |
 | 设备图片上传 | `src/runtime/oled.rs` | 查询、上传、进度、核对及有限重试 |
 | 操作管理 | `src/operation.rs`、`src/runtime/operations.rs` | 请求身份、幂等、持久受理、设备预留、暂停与继续 |
-| WebSocket | `src/ipc/` | 监听、握手、每连接状态、认证、订阅、文件传输确认和请求分发 |
+| WebSocket | `src/ipc/` | 监听、认证、订阅、文件传输和请求分发 |
+| 协议方法 | [ipc/method.rs](../src/ipc/method.rs) | 握手能力清单、方法解析、可并发读取的范围和诊断名称 |
+| 语音 | [voice/mod.rs](../src/voice/mod.rs)、`src/runtime/voice.rs` | 录音会话、按键策略、转写结果交付，以及与 Runtime 状态的同步 |
 | 硬件接口 | `src/ahakey/hardware.rs` | Runtime 与具体型号之间的 Hardware 接口 |
 | X1 实现 | `src/ahakey/x1/` | GATT 会话、命令编码、通知、状态解码、配置读回和 OLED 协议 |
 | 模拟设备 | `src/ahakey/mock.rs` | 无蓝牙的显式 X1 模拟器 |
@@ -22,7 +24,7 @@
 | 持久化 | `src/storage/` | 操作 journal、重启恢复和私有文件原子替换 |
 | 进程发现 | `src/discovery.rs` | discovery 文件、私有目录与实例锁 |
 | 诊断 | `src/debug.rs`、`scripts/diagnostics/` | 有界日志、手动真机观察工具 |
-| 对外数据 | `src/wire.rs` | 设备和配置文档投影、方法列表；Operation 从 operation 模型导出 |
+| 对外数据 | `src/wire.rs` | 投影设备和配置文档，重导出协议方法清单及操作类型 |
 
 ## 一次调用经过哪里
 
@@ -48,6 +50,18 @@
 - `storage/journal.rs` 管理记录与恢复；`atomic.rs` 是 discovery、journal 和图片资源共用的私有文件原子写入实现。
 
 新增功能时，将参数和数据放入对应功能模型，将执行流程放入 Runtime 对应功能文件，将固件字节处理留在具体型号目录。WebSocket 收发循环不编排设备步骤，图片处理不自行建立蓝牙连接。
+
+## 新增协议方法
+
+1. 在 [方法清单](../src/ipc/method.rs) 声明枚举项和线上名称。握手、请求解析与日志都从这里读取名称。引导方法 `runtime.hello` 单独处理。
+2. 在 [dispatch.rs](../src/ipc/dispatch.rs) 匹配业务方法。认证、订阅和文件传输由 [client.rs](../src/ipc/client.rs) 按连接管理。新增参数使用严格解码，保持错误码兼容。
+3. 默认按连接顺序执行。仅将允许并发的独立读取纳入 `observation_limit`，保留取消请求的处理容量。更新 [协议文档](runtime-v1.md) 和相应集成测试。
+
+## 语音会话
+
+[voice/model.rs](../src/voice/model.rs) 定义偏好、手势和视图。[controller.rs](../src/voice/controller.rs) 管理会话生命周期。实体手势在 `controller/input.rs` 判定，原生消息由 `controller/events.rs` 处理，结果交付由 `controller/output.rs` 决定。
+
+录音开始时确定本次是否允许自动输入。试录没有实体手势，不能触发自动粘贴。异步结果按会话 ID 归属，晚到的结果不能覆盖新会话。平台录音和粘贴的实现留在各平台适配层。
 
 ## Rust 路径兼容
 
