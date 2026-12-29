@@ -30,6 +30,19 @@ impl From<crate::configuration::patch::ConfigurationPatch> for Mutation {
     }
 }
 impl Mutation {
+    /// An upload references one asset, a screen edit up to four.
+    pub(crate) fn oled_assets(&self) -> Vec<(&str, &crate::oled::Target)> {
+        match self {
+            Self::Oled(upload) => vec![(&upload.resource_id, &upload.target)],
+            Self::OledEdit(edit) => edit
+                .items
+                .iter()
+                .map(|item| (item.resource_id.as_str(), &item.target))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn operation_id(&self) -> &str {
         match self {
             Self::Configuration(r) => &r.operation_id,

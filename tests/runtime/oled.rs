@@ -103,7 +103,7 @@ async fn smoke_oled_resource_derivation_transfer_and_restart() {
 }
 
 async fn websocket_binary_resource_to_oled_and_idempotent_operation() {
-    let (_directory, runtime) = setup(Box::<MockX1>::default(), true, None).await;
+    let (directory, runtime) = setup(Box::<MockX1>::default(), true, None).await;
     let (endpoint, server) = serve(&runtime).await;
     let mut client = Client::open(&endpoint).await;
     client.hello().await;
@@ -182,6 +182,18 @@ async fn websocket_binary_resource_to_oled_and_idempotent_operation() {
     assert_ne!(
         runtime.configuration("test-x1").await.unwrap().base_token,
         baseline.base_token
+    );
+    // A duplicate operation is a lookup, even when its source asset is no longer available.
+    std::fs::rename(
+        directory.path().join("state.resources"),
+        directory.path().join("offline"),
+    )
+    .unwrap();
+    let mut changed = request.clone();
+    changed["target"]["mode"] = json!(1);
+    assert_eq!(
+        client.call("oled.upload", changed).await["error"]["data"]["code"],
+        "OPERATION_ID_CONFLICT"
     );
     assert_eq!(
         client.call("oled.upload", request).await["result"]["status"],

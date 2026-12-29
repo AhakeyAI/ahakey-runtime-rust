@@ -23,23 +23,9 @@ impl Runtime {
             .await
     }
     pub async fn upload_oled(&self, request: crate::oled::Upload) -> Result<Operation> {
-        request.validate()?;
-        {
-            let state = self.state.lock().await;
-            if let Some(record) = state.journal.operations.get(&request.operation_id) {
-                return if record.request == Mutation::Oled(request.clone()) {
-                    Ok(record.operation.clone())
-                } else {
-                    Err(Error("OPERATION_ID_CONFLICT"))
-                };
-            }
-        }
-        let asset = self.resources.load(&request.resource_id).await?;
-        if asset.info.frame_count > request.target.max_frames() {
-            return Err(Error("TOO_MANY_FRAMES"));
-        }
         self.accept(Mutation::Oled(request)).await
     }
+
     pub(super) async fn execute_oled(
         &self,
         hardware: &mut dyn Hardware,

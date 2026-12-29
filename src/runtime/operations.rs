@@ -70,6 +70,19 @@ impl Runtime {
     pub(super) async fn accept(&self, mut request: Mutation) -> Result<Operation> {
         request.validate()?;
         request.canonicalize();
+        let assets = request.oled_assets();
+        if !assets.is_empty() {
+            // Retries must still find a receipt after its local asset disappears.
+            // Release the state lock for disk IO and check identity again in submit.
+            if let Some(existing) = self.state.lock().await.existing_operation(&request)? {
+                return Ok(existing);
+            }
+            for (id, target) in assets {
+                if self.resources.load(id).await?.info.frame_count > target.max_frames() {
+                    return Err(Error("TOO_MANY_FRAMES"));
+                }
+            }
+        }
         let state = self.state.clone().lock_owned().await;
         self.submit(state, request, Admission::Start).await
     }

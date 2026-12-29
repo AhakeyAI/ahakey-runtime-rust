@@ -11,29 +11,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 impl Runtime {
-    pub async fn edit_oled(&self, mut request: Edit) -> Result<Operation> {
-        request.validate()?;
-        request.canonicalize();
-        if let Some(record) = self
-            .state
-            .lock()
-            .await
-            .journal
-            .operations
-            .get(&request.operation_id)
-        {
-            return if record.request == Mutation::OledEdit(request.clone()) {
-                Ok(record.operation.clone())
-            } else {
-                Err(Error("OPERATION_ID_CONFLICT"))
-            };
-        }
-        for item in &request.items {
-            let asset = self.resources.load(&item.resource_id).await?;
-            if asset.info.frame_count > item.target.max_frames() {
-                return Err(Error("TOO_MANY_FRAMES"));
-            }
-        }
+    pub async fn edit_oled(&self, request: Edit) -> Result<Operation> {
         self.accept(Mutation::OledEdit(request)).await
     }
     async fn oled_edit_session(&self, request: &Edit) -> Result<()> {
