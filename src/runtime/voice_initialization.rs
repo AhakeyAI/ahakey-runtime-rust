@@ -14,8 +14,7 @@ impl Runtime {
     pub async fn voice_initialization(&self, request: Request) -> Result<Value> {
         match request {
             Request::Initialize { request } => Ok(json!(
-                self.accept(Mutation::VoiceInitialization(request), false)
-                    .await?
+                self.accept(Mutation::VoiceInitialization(request)).await?
             )),
             Request::Prepare { device_id } => {
                 let (connection_id, receiver) = {

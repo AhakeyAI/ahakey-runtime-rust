@@ -58,9 +58,9 @@ impl State {
 impl Runtime {
     pub async fn voice_handoff(&self, request: Request) -> Result<Value> {
         match request {
-            Request::Apply { request } => Ok(json!(
-                self.accept(Mutation::VoiceHandoff(request), false).await?
-            )),
+            Request::Apply { request } => {
+                Ok(json!(self.accept(Mutation::VoiceHandoff(request)).await?))
+            }
             Request::Prepare { device_id } => {
                 let (connection, receiver) = {
                     let mut state = self.state.lock().await;

@@ -123,6 +123,44 @@ pub struct Operation {
     pub oled_receipts: Vec<crate::oled::Receipt>,
 }
 impl Operation {
+    pub(crate) fn accepted(request: &Mutation) -> Self {
+        Self {
+            keymap_conflict: None,
+            voice_conflict: None,
+            brightness_conflict: None,
+            lever_conflict: None,
+            lever_receipt: None,
+            oled_conflict: None,
+            voice_handoff: match request {
+                Mutation::VoiceHandoff(r) => Some(crate::voice::handoff::Status {
+                    before: r.baseline.clone(),
+                    choice: r.choice,
+                    phase: "accepted".into(),
+                    host_prepared: false,
+                    verified_connection_id: None,
+                    recovered: false,
+                }),
+                _ => None,
+            },
+            voice_initialization: match request {
+                Mutation::VoiceInitialization(r) => Some(crate::voice::initialization::Status {
+                    modes: r.baseline.modes.clone(),
+                    verified_connection_id: None,
+                    recovered: false,
+                }),
+                _ => None,
+            },
+            oled_receipts: vec![],
+            operation_id: request.operation_id().to_owned(),
+            device_id: request.device_id().to_owned(),
+            status: "accepted".into(),
+            progress: 0.0,
+            effect: "none".into(),
+            error_code: None,
+            configuration_progress: None,
+        }
+    }
+
     pub fn terminal(&self) -> bool {
         matches!(self.status.as_str(), "completed" | "failed" | "cancelled")
     }

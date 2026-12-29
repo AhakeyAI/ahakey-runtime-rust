@@ -101,13 +101,16 @@ impl Storage {
         Ok((store, journal))
     }
     pub async fn save(&self, journal: &Journal) -> Result<()> {
-        let path = self.path.clone();
+        let storage = self.clone();
         let snapshot = journal.clone();
-        tokio::task::spawn_blocking(move || {
-            let bytes = serde_json::to_vec(&snapshot).map_err(|_| Error("STORAGE_ERROR"))?;
-            atomic_write(&path, &bytes)
-        })
-        .await
-        .map_err(|_| Error("STORAGE_ERROR"))?
+        tokio::task::spawn_blocking(move || storage.save_blocking(&snapshot))
+            .await
+            .map_err(|_| Error("STORAGE_ERROR"))?
+    }
+
+    /// For callers that already own the journal on a blocking worker.
+    pub(crate) fn save_blocking(&self, journal: &Journal) -> Result<()> {
+        let bytes = serde_json::to_vec(journal).map_err(|_| Error("STORAGE_ERROR"))?;
+        atomic_write(&self.path, &bytes)
     }
 }

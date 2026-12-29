@@ -26,16 +26,16 @@ impl Runtime {
         Ok(entry.document.clone())
     }
     pub async fn apply(&self, request: Apply) -> Result<Operation> {
-        self.accept(request.into(), false).await
+        self.accept(request.into()).await
     }
     pub async fn patch_configuration(
         &self,
         request: crate::configuration::patch::ConfigurationPatch,
     ) -> Result<Operation> {
-        self.accept(request.into(), false).await
+        self.accept(request.into()).await
     }
     pub async fn apply_keymap(&self, request: KeymapApply) -> Result<Operation> {
-        self.accept(request.into(), false).await
+        self.accept(request.into()).await
     }
     pub(super) async fn execute_apply(&self, hardware: &mut dyn Hardware, request: &Mutation) {
         if let Mutation::VoiceHandoff(edit) = request {

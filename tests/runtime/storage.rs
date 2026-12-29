@@ -50,3 +50,62 @@ async fn smoke_restart_marks_unfinished_operations_unknown_and_corrupt_storage_i
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn dropping_an_admission_reply_cannot_strand_the_device() {
+    let (_directory, runtime) = setup(Box::<MockX1>::default(), true, None).await;
+    let base = runtime.configuration("test-x1").await.unwrap().base_token;
+    let request = apply(&base, "lost-reply");
+    // Poll through synchronous admission and drop the reply while the journal is saved.
+    let _ = futures_util::poll!(Box::pin(runtime.apply(request.clone())));
+    let saved = terminal(&runtime, "lost-reply").await;
+    assert_eq!(saved.status, "completed");
+    assert_eq!(runtime.apply(request).await.unwrap().status, "completed");
+    assert!(runtime.configuration("test-x1").await.is_ok());
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn resume_that_cannot_be_persisted_preserves_the_pause_receipt() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("state.json");
+    let operation = json!({
+        "operationId":"paused", "deviceId":"test-x1", "status":"paused",
+        "effect":"unknown", "progress":0.5, "errorCode":"RUNTIME_RESTARTED"
+    });
+    let request = ahakey_runtime_rust::oled::Upload {
+        operation_id: "paused".into(),
+        device_id: "test-x1".into(),
+        base_token: "old".into(),
+        resource_id: "0".repeat(64),
+        target: ahakey_runtime_rust::oled::Target::ModeDefault { mode: 0 },
+    };
+    let journal = json!({"version":1,"operations":{
+        "paused":{"request":request, "operation":operation}
+    },"configurations":{}});
+    std::fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
+    let runtime = Runtime::open(path.clone()).await.unwrap();
+    runtime
+        .register(
+            AhaKey {
+                device_id: "test-x1".into(),
+                name: "Test X1".into(),
+                hardware: Box::<MockX1>::default(),
+            },
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    ready(&runtime).await;
+    // Simulate a failed atomic replacement without depending on OS-specific permissions.
+    std::fs::rename(&path, directory.path().join("original")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(
+        runtime.resume_operation("paused").await.unwrap_err().0,
+        "STORAGE_ERROR"
+    );
+    assert_eq!(json!(runtime.operation("paused").await.unwrap()), operation);
+    assert!(runtime.configuration("test-x1").await.is_ok());
+    runtime.shutdown().await;
+}

@@ -34,7 +34,7 @@ impl Runtime {
                 return Err(Error("TOO_MANY_FRAMES"));
             }
         }
-        self.accept(Mutation::OledEdit(request), false).await
+        self.accept(Mutation::OledEdit(request)).await
     }
     async fn oled_edit_session(&self, request: &Edit) -> Result<()> {
         let state = self.state.lock().await;

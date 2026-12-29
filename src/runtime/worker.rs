@@ -1,14 +1,10 @@
 use super::{Runtime, state::Job};
 use crate::{
-    ahakey::hardware::Hardware,
-    configuration::{Apply, Configuration, Scope},
-    error::Error,
-    operation::Mutation,
+    ahakey::hardware::Hardware, configuration::Configuration, error::Error, operation::Mutation,
 };
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc;
-use uuid::Uuid;
 
 impl Runtime {
     pub(super) async fn worker(
@@ -386,18 +382,7 @@ impl Runtime {
                 self.state.lock().await.devices.get_mut(&id).unwrap().busy = false;
             }
             if connected && let Some(changes) = initialize.take() {
-                let base_token = self.configuration(&id).await.unwrap().base_token;
-                let request = Apply {
-                    operation_id: Uuid::new_v4().to_string(),
-                    device_id: id.clone(),
-                    base_token,
-                    scope: Scope {
-                        device_fields: vec!["brightnessPercent".into()],
-                        modes: vec![0, 1, 2, 3],
-                    },
-                    changes,
-                };
-                match self.accept(request.into(), true).await {
+                match self.initialize_configuration(&id, changes).await {
                     Ok(operation) => {
                         eprintln!("Initialization accepted: {}", operation.operation_id)
                     }

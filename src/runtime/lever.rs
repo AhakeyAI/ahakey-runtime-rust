@@ -12,7 +12,7 @@ use std::time::Duration;
 
 impl Runtime {
     pub async fn edit_lever(&self, request: Edit) -> Result<Operation> {
-        self.accept(Mutation::Lever(request), false).await
+        self.accept(Mutation::Lever(request)).await
     }
     async fn lever_session(&self, request: &Edit) -> Result<()> {
         let state = self.state.lock().await;

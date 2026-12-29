@@ -38,7 +38,7 @@ use uuid::Uuid;
 
 pub struct Runtime {
     pub instance_id: String,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
     storage: Storage,
     pub(crate) pairing: pairing::Directory,
     workers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -82,7 +82,7 @@ impl Runtime {
         let runtime = Arc::new(Self {
             instance_id: Uuid::new_v4().to_string(),
             storage,
-            state: Mutex::new(State {
+            state: Arc::new(Mutex::new(State {
                 recovery,
                 recovery_path,
                 resume_voice: true,
@@ -102,7 +102,7 @@ impl Runtime {
                 storage_healthy: true,
                 stopping: false,
                 device_scan: DeviceScan::default(),
-            }),
+            })),
             pairing,
             workers: Mutex::new(vec![]),
             resources,

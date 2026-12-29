@@ -38,7 +38,7 @@ impl Runtime {
         if asset.info.frame_count > request.target.max_frames() {
             return Err(Error("TOO_MANY_FRAMES"));
         }
-        self.accept(Mutation::Oled(request), false).await
+        self.accept(Mutation::Oled(request)).await
     }
     pub(super) async fn execute_oled(
         &self,
