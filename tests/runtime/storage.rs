@@ -27,6 +27,22 @@ async fn smoke_restart_marks_unfinished_operations_unknown_and_corrupt_storage_i
         "completed"
     );
     runtime.shutdown().await;
+    // Never recover a request under another operation or device's identity.
+    for field in [
+        "/request/operationId",
+        "/operation/operationId",
+        "/operation/deviceId",
+    ] {
+        let mut damaged = journal.clone();
+        *damaged["operations"]["pending"].pointer_mut(field).unwrap() = json!("other");
+        let bytes = serde_json::to_vec(&damaged).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            Runtime::open(path.clone()).await,
+            Err(Error("STORAGE_CORRUPT"))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
     std::fs::write(path, b"broken").unwrap();
     assert!(
         Runtime::open(directory.path().join("journal.json"))

@@ -21,6 +21,33 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 impl Record {
+    pub(crate) fn resumable(&self) -> bool {
+        matches!(self.request, Mutation::Oled(_) | Mutation::OledEdit(_))
+            || self.configuration_transaction.is_some()
+    }
+
+    fn recover(&mut self, id: &str) -> Result<()> {
+        // A resume uses the stored request to select both the device and the job.
+        // The lookup key and the receipt must describe that same request.
+        if id != self.request.operation_id()
+            || id != self.operation.operation_id
+            || self.operation.device_id != self.request.device_id()
+        {
+            return Err(Error("STORAGE_CORRUPT"));
+        }
+        if self.operation.terminal() || self.operation.status == "paused" {
+            return Ok(());
+        }
+        self.operation.status = if self.resumable() { "paused" } else { "failed" }.into();
+        self.operation.effect = "unknown".into();
+        self.operation.error_code = Some("RUNTIME_RESTARTED".into());
+        if let Some(progress) = &mut self.operation.configuration_progress {
+            progress.phase = "paused".into();
+            progress.fields_verified = 0;
+        }
+        Ok(())
+    }
+
     pub fn needs_oled_recovery(&self) -> bool {
         self.oled_transaction
             && self.operation.status == "paused"
@@ -66,27 +93,8 @@ impl Storage {
             return Err(Error("STORAGE_VERSION_UNSUPPORTED"));
         }
         crate::voice::routes::validate_store(&journal.voice_routes)?;
-        for record in journal.operations.values_mut() {
-            if !record.operation.terminal() {
-                if record.operation.status == "paused" {
-                    continue;
-                }
-                record.operation.status =
-                    if matches!(record.request, Mutation::Oled(_) | Mutation::OledEdit(_))
-                        || record.configuration_transaction.is_some()
-                    {
-                        "paused"
-                    } else {
-                        "failed"
-                    }
-                    .into();
-                record.operation.effect = "unknown".into();
-                record.operation.error_code = Some("RUNTIME_RESTARTED".into());
-                if let Some(progress) = &mut record.operation.configuration_progress {
-                    progress.phase = "paused".into();
-                    progress.fields_verified = 0;
-                }
-            }
+        for (id, record) in &mut journal.operations {
+            record.recover(id)?;
         }
         let store = Self { path };
         store.save(&journal).await?;
