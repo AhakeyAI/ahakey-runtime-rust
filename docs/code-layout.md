@@ -10,6 +10,7 @@
 | 设备发现 | `src/protocol/ble.rs` | 查找已连接设备、扫描、匹配和注册 X1 |
 | 建立连接 | [runtime/connection.rs](../src/runtime/connection.rs) | 校验连接读回结果和最新状态，按当前连接意图发布就绪状态 |
 | 设备所有权 | `src/runtime/worker.rs` | 唯一持有 Hardware 的循环，串行处理连接、读取和写入 |
+| 读取与取消 | [runtime/observation.rs](../src/runtime/observation.rs)、[readback.rs](../src/runtime/readback.rs) | 管理读取占用、取消信号及配置采集和重试 |
 | 状态与事件 | `src/runtime/state.rs`、`device.rs` | 快照、事件顺序、输入状态、连接意图、设备状态及基线失效 |
 | 配置与改键 | `src/configuration/`、`src/runtime/configuration.rs` | 配置模型、校验、作用范围、读回模型与设备写入调度 |
 | 图片处理 | `src/oled/` | 图片解码、RGB565 编码、哈希、资源存储和二进制文件接收 |
@@ -57,6 +58,8 @@
 [worker.rs](../src/runtime/worker.rs) 串行操作硬件。自动连接和手动连接都经过 [connection.rs](../src/runtime/connection.rs)。配置读回可能持续多帧，完成时要用最新的通知核对亮度，再持有状态锁核对连接意图。期间用户主动断开时，不能发布这次连接的就绪事件或配置。
 
 建立新连接后，旧的失败或取消记录不再代表新连接的读取结果。用户显式发起的读取由 [readback.rs](../src/runtime/readback.rs) 跟踪，内部重试保留原请求 ID。取消应答要等设备释放读取占用。
+
+[observation.rs](../src/runtime/observation.rs) 将带 `readId` 的拨杆、OLED 和设备控制读取绑定到本次应答。客户端离开时，`PendingReply` 只通知本次读取停止，X1 等当前蓝牙交换结束后再释放占用。异步配置读取和已受理写入有各自的任务记录，客户端断开后仍可查询。
 
 ## 新增协议方法
 

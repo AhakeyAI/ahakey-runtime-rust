@@ -6,6 +6,7 @@ mod controls;
 mod device;
 mod hooks;
 mod lever;
+mod observation;
 mod oled;
 mod oled_edit;
 mod operations;

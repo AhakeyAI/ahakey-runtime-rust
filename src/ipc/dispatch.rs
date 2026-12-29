@@ -19,7 +19,7 @@ pub(super) async fn dispatch(runtime: &Runtime, method: Method, params: Value) -
         Method::LeverGet | Method::OledGet | Method::DeviceControl
     ) {
         if let Some(value) = params.as_object_mut().and_then(|p| p.remove("readId")) {
-            Some(decode::<uuid::Uuid>(value)?.to_string())
+            Some(decode::<uuid::Uuid>(value)?)
         } else {
             None
         }

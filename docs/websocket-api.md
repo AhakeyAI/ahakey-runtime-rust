@@ -290,6 +290,8 @@ Runtime 以 [Fireware-harness `076382b`](https://github.com/AhakeyAI/AhaKey-X1-h
 
 `lever.get`、`oled.get` 和 `device.control` 的 `readLights`、`readStandby`、`readRestore` 可携带客户端为本次读取生成的唯一 UUID 字段 `readId`。取消时将这个 UUID 作为 `requestId`，被取消的调用返回 `READ_CANCELLED`。写入操作不接受 `readId`，也不能通过此方法取消。旧版 Runtime 未声明此方法时，省略 `readId` 并在客户端丢弃过期响应。
 
+带 `readId` 的上述同步读取在原 WebSocket 会话结束时也会收到取消信号。Runtime 在当前蓝牙交换完成或超时后释放设备。UUID 的大小写不影响匹配。已受理的 `configuration.read`、`configuration.readComponent` 和写入任务独立于连接，重连后可查询原记录。
+
 ### configuration.readComponent
 
 只读取当前编辑或刷新所需的组件，参数必须是 `{deviceId,target}`：

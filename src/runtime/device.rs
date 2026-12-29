@@ -29,33 +29,12 @@ impl Runtime {
     pub(crate) async fn read_lever_with_id(
         &self,
         id: &str,
-        read_id: Option<String>,
+        read_id: Option<uuid::Uuid>,
     ) -> Result<crate::wire::Device> {
-        let receiver = {
-            let mut state = self.state.lock().await;
-            if state.stopping {
-                return Err(Error("RUNTIME_STOPPING"));
-            }
-            let entry = state.devices.get_mut(id).ok_or(Error("DEVICE_NOT_FOUND"))?;
-            if entry.device.connection_state != "ready" || !entry.desired_connected {
-                return Err(Error("DEVICE_NOT_READY"));
-            }
-            if entry.busy {
-                return Err(Error("BUSY"));
-            }
-            let (sender, receiver) = tokio::sync::oneshot::channel();
-            entry
-                .sender
-                .try_send(Job::ReadLever(sender))
-                .map_err(|_| Error("BUSY"))?;
-            entry.active_read = read_id.map(super::readback::ActiveRead::new);
-            entry.busy = true;
-            receiver
-        };
-        let reading = tokio::time::timeout(std::time::Duration::from_secs(4), receiver)
+        let reply = self.inspect(id, read_id, Job::ReadLever).await?;
+        let reading = tokio::time::timeout(std::time::Duration::from_secs(4), reply.receive())
             .await
-            .map_err(|_| Error("DEVICE_TIMEOUT"))?
-            .map_err(|_| Error("DEVICE_DISCONNECTED"))??;
+            .map_err(|_| Error("DEVICE_TIMEOUT"))??;
         let state = self.state.lock().await;
         let entry = state.devices.get(id).ok_or(Error("DEVICE_NOT_FOUND"))?;
         if entry.device.connection_state != "ready"

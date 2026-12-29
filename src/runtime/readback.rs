@@ -1,8 +1,5 @@
 //! Explicit, serialized hardware observation. Reading never sends configuration writes.
-use super::{
-    Runtime,
-    state::{Entry, Job},
-};
+use super::{Runtime, observation::ActiveRead, state::Job};
 use crate::{
     ahakey::hardware::Hardware,
     configuration::{ReadSelection, ReadTarget},
@@ -11,100 +8,7 @@ use crate::{
 };
 use serde_json::json;
 use std::time::Duration;
-use tokio::sync::watch;
 use uuid::Uuid;
-
-pub(super) struct ActiveRead {
-    id: String,
-    signal: watch::Sender<bool>,
-    receiver: watch::Receiver<bool>,
-}
-impl ActiveRead {
-    pub(super) fn new(id: String) -> Self {
-        let (signal, receiver) = watch::channel(false);
-        Self {
-            id,
-            signal,
-            receiver,
-        }
-    }
-    pub(super) fn cancelled(&self) -> bool {
-        *self.signal.borrow()
-    }
-    pub(super) fn cancel(&self) {
-        self.signal.send_replace(true);
-    }
-}
-
-pub(super) struct ReadGuard {
-    signal: Option<watch::Receiver<bool>>,
-    cooperative: bool,
-}
-impl ReadGuard {
-    pub(super) fn cancelled(&self) -> bool {
-        self.signal.as_ref().is_some_and(|s| *s.borrow())
-    }
-    pub(super) async fn run<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
-        let Some(mut signal) = self.signal.clone() else {
-            return work.await;
-        };
-        if *signal.borrow() {
-            return Err(Error("READ_CANCELLED"));
-        }
-        if self.cooperative {
-            return work.await;
-        }
-        tokio::select! {
-            biased;
-            _=signal.changed()=>Err(Error("READ_CANCELLED")),
-            result=work=>result,
-        }
-    }
-}
-
-impl Entry {
-    fn release_read(&mut self, hardware: &mut dyn Hardware) {
-        hardware.set_read_cancellation(None);
-        self.busy = false;
-        self.active_read = None;
-    }
-}
-
-impl Runtime {
-    pub async fn cancel_read(&self, id: &str, request_id: &str) -> Result<bool> {
-        let done = {
-            let state = self.state.lock().await;
-            let entry = state.devices.get(id).ok_or(Error("DEVICE_NOT_FOUND"))?;
-            let Some(read) = entry
-                .active_read
-                .as_ref()
-                .filter(|read| read.id == request_id)
-            else {
-                return Ok(false);
-            };
-            read.cancel();
-            read.signal.clone()
-        };
-        // Last receiver is dropped only after the worker relinquishes the reservation.
-        done.closed().await;
-        Ok(true)
-    }
-    pub(super) async fn start_read(&self, id: &str, hw: &mut dyn Hardware) -> ReadGuard {
-        let signal = self.state.lock().await.devices[id]
-            .active_read
-            .as_ref()
-            .map(|read| read.receiver.clone());
-        let cooperative = signal.is_some() && hw.set_read_cancellation(signal.clone());
-        ReadGuard {
-            signal,
-            cooperative,
-        }
-    }
-    pub(super) async fn finish_read(&self, id: &str, hw: &mut dyn Hardware) {
-        let mut state = self.state.lock().await;
-        state.devices.get_mut(id).unwrap().release_read(hw);
-    }
-}
 
 impl Runtime {
     pub async fn read_configuration(&self, id: &str) -> Result<ConfigurationRead> {
@@ -141,15 +45,16 @@ impl Runtime {
                 observed
             })
         });
+        let request_id = Uuid::new_v4();
         let read = ConfigurationRead {
-            request_id: Uuid::new_v4().to_string(),
+            request_id: request_id.to_string(),
             target: target.clone(),
             status: "reading".into(),
             attempt: 0,
             max_attempts: if target.is_some() { 1 } else { 3 },
             error_code: None,
         };
-        entry.active_read = Some(ActiveRead::new(read.request_id.clone()));
+        entry.active_read = Some(ActiveRead::new(request_id));
         entry.document.read = Some(read.clone());
         // Previously known fields must not masquerade as this request's observation.
         state.invalidate_configuration(id);

@@ -48,7 +48,7 @@ impl Hardware for BlockingReads {
 }
 
 #[tokio::test]
-async fn cancelling_an_inspector_read_on_the_same_socket_allows_immediate_writes() {
+async fn cancelled_and_abandoned_inspector_reads_release_the_keyboard() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = Runtime::open(dir.path().join("runtime.json"))
         .await
@@ -117,7 +117,11 @@ async fn cancelling_an_inspector_read_on_the_same_socket_allows_immediate_writes
         ("device.control", json!({"action":"readStandby"})),
         ("device.control", json!({"action":"readRestore"})),
     ] {
-        let id = uuid::Uuid::new_v4().to_string();
+        let id = if method == "lever.get" {
+            "DEADBEEF-0000-4000-8000-000000000001".to_owned()
+        } else {
+            uuid::Uuid::new_v4().to_string()
+        };
         let mut params = json!({"deviceId":"x1","readId":id});
         if !control.is_null() {
             params["connectionId"] = connection.clone();
@@ -150,7 +154,32 @@ async fn cancelling_an_inspector_read_on_the_same_socket_allows_immediate_writes
         assert_eq!(result["result"]["minutes"], next, "{result}");
         baseline = next;
     }
+    // The next response proves the blocking read was admitted before the socket closed.
+    send!(
+        "orphan",
+        "oled.get",
+        json!({"deviceId":"x1","readId":uuid::Uuid::new_v4()})
+    );
+    send!("barrier", "configuration.get", json!({"deviceId":"x1"}));
+    assert_eq!(receive!()["id"], "barrier");
     socket.close(None).await.unwrap();
     task.await.unwrap().unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let request = serde_json::from_value(json!({
+                "deviceId":"x1", "connectionId":connection,
+                "control":{"action":"standby","baseline":baseline,"minutes":30}
+            }))
+            .unwrap();
+            match runtime.device_control(request).await {
+                Err(crate::error::Error("BUSY")) => tokio::task::yield_now().await,
+                result => break result,
+            }
+        }
+    })
+    .await
+    .expect("a closed inspector must release the keyboard")
+    .unwrap();
+    assert_eq!(result["minutes"], 30);
     runtime.shutdown().await;
 }

@@ -55,7 +55,7 @@ pub(super) struct Entry {
     pub(super) document: ConfigurationDocument,
     pub(super) sender: mpsc::Sender<Job>,
     pub(super) busy: bool,
-    pub(super) active_read: Option<super::readback::ActiveRead>,
+    pub(super) active_read: Option<super::observation::ActiveRead>,
     pub(super) desired_connected: bool,
     pub(super) pending_ide: Option<u8>,
     pub(super) lighting_supported: bool,

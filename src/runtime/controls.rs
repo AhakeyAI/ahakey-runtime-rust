@@ -10,7 +10,6 @@ use crate::{
     error::{Error, Result},
 };
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
 
 impl Runtime {
     pub async fn device_control(&self, request: Request) -> Result<Value> {
@@ -19,7 +18,7 @@ impl Runtime {
     pub(crate) async fn device_control_with_id(
         &self,
         request: Request,
-        read_id: Option<String>,
+        read_id: Option<uuid::Uuid>,
     ) -> Result<Value> {
         request.control.validate()?;
         if read_id.is_some()
@@ -30,8 +29,7 @@ impl Runtime {
         {
             return Err(Error("INVALID_PARAMS"));
         }
-        let (sender, receiver) = oneshot::channel();
-        {
+        let reply = {
             let mut state = self.state.lock().await;
             if state.stopping {
                 return Err(Error("RUNTIME_STOPPING"));
@@ -58,17 +56,9 @@ impl Runtime {
             {
                 return Err(Error("CONNECTION_CHANGED"));
             }
-            if entry.busy {
-                return Err(Error("BUSY"));
-            }
-            entry
-                .sender
-                .try_send(Job::Control(request, sender))
-                .map_err(|_| Error("BUSY"))?;
-            entry.active_read = read_id.map(super::readback::ActiveRead::new);
-            entry.busy = true;
-        }
-        receiver.await.map_err(|_| Error("DEVICE_DISCONNECTED"))?
+            entry.submit_request(read_id, |sender| Job::Control(request, sender))?
+        };
+        reply.receive().await
     }
 
     pub(super) async fn run_control(
